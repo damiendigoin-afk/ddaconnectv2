@@ -1,3 +1,10 @@
+## Faurie — étape 1, Castels uniquement (28/11/2026)
+- [x] Vérifier les connexions et la présence d'accès configurés, sans lire les secrets
+- [x] Tenter l'accès public anonyme, constater l'absence de catalogue vérifiable
+- [x] Documenter résultat réel, protections réutilisables et configuration nécessaire dans docs/FAURIE-ETAPE-1-2026-11-28.md
+- [ ] Consultation authentifiée 195/65 R15 et comparaison 7711647762 / 7711700174 — bloquées : accès Castels et protocole officiel de consultation serveur manquants
+- Aucun fournisseur activé, aucun test Lalinde, aucune publication
+
 ## TDV — pression, CT, scan OR (16/11 soir)
 - [x] Pression : deux choix par roue, confirmation avant de quitter l'étape, file hors réseau, rapport/PDF à trois états
 - [x] CT : vision d'abord sur photo, date proposée + photo, « Enregistrer cette date », alertes écart / jour du TDV, provenance
