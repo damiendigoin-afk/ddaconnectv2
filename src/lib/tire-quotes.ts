@@ -15,6 +15,7 @@ import { fetchDistricashQuoteRows } from "./districash-quote.functions";
 import { fetchFaurieTyreRows } from "./faurie.functions";
 import { FAURIE_SITE_CODE } from "./faurie";
 import { faurieTyreOffers, type FaurieTyreRes } from "./faurie-tyres";
+import type { QuoteSnapshot, SourceReply } from "./tire-quote-preload";
 import {
   buildSevenOffers,
   quoteSupplierKey,
@@ -260,6 +261,46 @@ async function collectSupplierOffers(args: SupplierFetchArgs): Promise<{ offers:
   }
 
   return { offers: [...publicItemsToOffers(items, engine.brands), ...catalog], warning };
+}
+
+/** Internal manual screen only: a single source consultation reused by every mode. */
+export async function collectPreloadedQuoteSource(supplier: DirectQuoteSupplierMode, args: QuoteSnapshot): Promise<SourceReply> {
+  if (supplier === "faurie") {
+    if (!args.siteId || args.siteCode !== FAURIE_SITE_CODE) throw new Error("Faurie est réservé à Castels.");
+    return faurieOffersFor(args.siteId, args.size, args.quantity, args.engine);
+  }
+  if (supplier === "catalogue_local") return { ok: true, offers: args.engine.catalog, warning: "" };
+  if (supplier === "districash") {
+    const m = faurieDims(args.size);
+    if (!m || !args.siteId) throw new Error("Districash : site ou dimension indisponible.");
+    const width = m[1], height = m[2], diameter = m[3];
+    if (!width || !height || !diameter) throw new Error("Dimension incomplète.");
+    const res = await fetchDistricashQuoteRows({ data: { siteId: args.siteId, width, height, diameter,
+      load: null, speed: null, quantity: args.quantity } });
+    return { ok: res.ok, ...districashOffersOf(res as never, args.engine.brands) };
+  }
+  const configured = configuredTierMap(args.engine.brands);
+  // Same existing all-brand summer/4-season + requested-brand coverage as Top Prix.
+  // No fallback/retry and no second consultation when the user changes mode.
+  const all = async (season: TireSeason): Promise<SourceReply> => {
+    try {
+      const res = await fetchPublicTireOffersAllBrands({ data: { size: args.size, season, load: args.load, speed: args.speed, configured } });
+      return { ok: res.ok, offers: res.ok ? publicItemsToTopPriceOffers(res.items as PublicTireItem[], args.engine.brands) : [],
+        warning: !res.ok ? res.error : res.truncated ? `Consultation ${season} limitée aux ${res.pagesRead * 50} pneus les moins chers.` : "" };
+    } catch { return { ok: false, offers: [], warning: `Consultation ${season} impossible.` }; }
+  };
+  const legacy = async (): Promise<SourceReply> => {
+    try {
+      const res = await fetchPublicTireOffers({ data: { size: args.size, brands: quoteBrandsOf(args.engine.brands, [args.requestedBrand]) } });
+      return { ok: res.ok, offers: res.ok ? publicItemsToOffers(res.items as PublicTireItem[], args.engine.brands) : [], warning: res.ok ? "" : res.error };
+    } catch { return { ok: false, offers: [], warning: "Consultation des marques paramétrées impossible." }; }
+  };
+  const replies = await Promise.all([all("ete"), all("quatre_saisons"), legacy()]);
+  const unique = new Map<string, TireOffer>();
+  for (const offer of replies.flatMap(r => r.offers)) {
+    if (!unique.has(String(offer.id))) unique.set(String(offer.id), offer);
+  }
+  return { ok: replies.some(r => r.ok), offers: [...unique.values()], warning: replies.map(r => r.warning).filter(Boolean).join(" ") };
 }
 
 /**

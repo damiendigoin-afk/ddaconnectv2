@@ -11,6 +11,7 @@ import { useSite } from "@/lib/site-context";
 import { buildTireQuotePdf, openPdfBlob } from "@/lib/tire-quote-pdf";
 import { fetchTireQuote, type TireQuoteRow } from "@/lib/tire-quotes";
 import { marginAdjustmentLabel } from "@/lib/tires";
+import { archivedQuoteMode } from "@/lib/tire-quote-preload";
 import type { Site } from "@/lib/sites";
 
 export const Route = createFileRoute("/devis/pneus/$quoteId")({
@@ -37,6 +38,8 @@ function QuoteDetail() {
   const { sites, site: activeSite } = useSite();
   const q = useQuery({ queryKey: ["tire-quote", quoteId], queryFn: () => fetchTireQuote(quoteId) });
   const row = q.data ?? null;
+  const mode = archivedQuoteMode(row?.offers ?? []);
+  const modeLabel = mode ? ({ centralepneus: "CentralePneus", catalogue_local: "Catalogue local", districash: "Districash", faurie: "Faurie", top_price: "Top Prix" }[mode]) : null;
   const site = row?.site_id ? (sites.find((s) => s.id === row.site_id) ?? activeSite) : activeSite;
   const [printing, setPrinting] = useState(false);
 
@@ -77,6 +80,7 @@ function QuoteDetail() {
         <div className="space-y-4">
           <p className="text-xs font-bold uppercase text-muted-foreground print:hidden">
             {marginAdjustmentLabel(Number(row.margin_adjustment_pct ?? 0))}
+            {modeLabel ? ` · ${modeLabel}` : null}
           </p>
           <TireQuoteSheet
               internal quoteId={row.id} header={headerOf(row, site ?? null)} offers={row.offers ?? []} />

@@ -6,12 +6,15 @@
  * page ne fait que saisir une dimension et afficher/archiver le résultat.
  */
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Camera, History, Loader2, Printer } from "lucide-react";
+import { Camera, History, Loader2, Printer, ArrowLeftRight } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
+import { QuotePreloadSession, QuoteSelectionWriter, quoteModeSnapshot, type QuoteSnapshot } from "@/lib/tire-quote-preload";
 import { AppShell } from "@/components/AppShell";
 import { MarginLever } from "@/components/MarginLever";
 import { TireQuoteSheet } from "@/components/TireQuoteSheet";
@@ -37,12 +40,11 @@ import {
   formFromReference,
   parseQuoteSupplierMode,
   siteQuoteSupplierMode,
-  quoteTiresWithSupplier,
+  collectPreloadedQuoteSource,
   quoteOffers,
   saveTireQuote,
   updateTireQuoteOffers,
   sizeFromForm,
-  type ManualQuoteResult,
   type QuoteSupplierMode,
   type TireQuoteForm,
 } from "@/lib/tire-quotes";
@@ -115,13 +117,38 @@ function TireQuotePage() {
     width: prefill.w ?? "", height: prefill.h ?? "", diameter: prefill.d ?? "",
     load: prefill.li ?? "", speed: prefill.si ?? "", brand: prefill.brand ?? "",
   }));
-  const [result, setResult] = useState<ManualQuoteResult | null>(null);
+  const [session, setSession] = useState<QuotePreloadSession | null>(null);
+  const [, refresh] = useState(0);
+  const generation = useRef(0);
+  const selectionVersion = useRef(0);
+  const currentSession = useRef<QuotePreloadSession | null>(null);
+  type SavedSelection = { form: TireQuoteForm; offers: ReturnType<typeof quoteOffers>; adjust: number };
+  const writer = useRef<QuoteSelectionWriter<SavedSelection> | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const result = session?.snapshot.siteId === (site?.id ?? null) ? session.result : null;
   const [savedId, setSavedId] = useState<string | null>(null);
   const [adjust, setAdjust] = useState(0);
   const [cameraOpen, setCameraOpen] = useState(false);
   const navigate = Route.useNavigate();
-  /** Garde-fou anti-doublon : une seule création par chiffrage affiché. */
-  const creatingRef = useRef<ManualQuoteResult | null>(null);
+  const invalidate = () => {
+    generation.current += 1;
+    currentSession.current?.cancel();
+    currentSession.current = null;
+    writer.current?.cancel();
+    writer.current = null;
+    setSession(null);
+    setSavedId(null);
+    setPreparing(false);
+    setSaving(false);
+    setSaveError(false);
+  };
+  useEffect(() => {
+    invalidate();
+    return () => { generation.current += 1; currentSession.current?.cancel(); writer.current?.cancel(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [site?.id]);
 
 
   // Passage de focus au fil de la saisie (largeur → hauteur → diamètre → charge → vitesse).
@@ -136,7 +163,10 @@ function TireQuotePage() {
   const siteSupplier = useQuery({
     queryKey: ["tire-supplier-site", site?.id ?? null],
     enabled: Boolean(site?.id),
-    queryFn: () => fetchSiteQuoteSupplier(site!.id, site!.code),
+    queryFn: () => {
+      if (!site) throw new Error("Aucun site sélectionné.");
+      return fetchSiteQuoteSupplier(site.id, site.code);
+    },
   });
   const supplierSiteKey = site?.id ?? "groupe";
   const [supplierChoice, setSupplierChoice] = useState<{ siteKey: string; mode: QuoteSupplierMode } | null>(null);
@@ -144,76 +174,88 @@ function TireQuotePage() {
   /** Faurie : Castels uniquement (le serveur refuse tout autre site, sans repli). */
   const faurieSite = site?.code === FAURIE_SITE_CODE;
   const chosen: QuoteSupplierMode = manualSupplier ?? siteSupplier.data ?? "centralepneus";
-  const activeSupplier = siteQuoteSupplierMode(chosen, site?.code);
+  const activeSupplier = session?.snapshot.siteId === (site?.id ?? null) ? session.selected : siteQuoteSupplierMode(chosen, site?.code);
   const topPrice = activeSupplier === "top_price";
 
 
   const set = (patch: Partial<TireQuoteForm>) => {
     setForm((f) => ({ ...f, ...patch }));
-    setResult(null);
-    setSavedId(null);
+    invalidate();
     setAdjust(0);
   };
 
   /** Repère client/véhicule : même état avant/après chiffrage, sans relancer ni effacer les résultats. */
-  const setCustomer = (patch: Partial<Pick<TireQuoteForm, "customerName" | "plate" | "vehicleLabel">>) =>
+  const setCustomer = (patch: Partial<Pick<TireQuoteForm, "customerName" | "plate" | "vehicleLabel">>) => {
+    selectionVersion.current += 1;
     setForm((f) => ({ ...f, ...patch }));
+  };
+  const changeMargin = (value: number) => { selectionVersion.current += 1; setAdjust(value); };
 
   const size = sizeFromForm(form);
 
-  const quote = useMutation({
-    mutationFn: async () => {
-      if (!size) throw new Error("Dimension incomplète : largeur, série et diamètre sont nécessaires.");
-      const data = engine.data ?? (await fetchTireEngine());
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!size || preparing) return;
+    invalidate();
+    setAdjust(0);
+    setPreparing(true);
+    const token = generation.current;
+    const submittedForm = { ...form };
+    const submittedSite = site;
+    const submittedLabel = siteLabel;
+    const stillCurrent = () => generation.current === token;
+    try {
+      const data = engine.data ?? await fetchTireEngine();
       let supplier = activeSupplier;
-      // Un clic pendant le chargement attend la valeur enregistrée : jamais un faux défaut CentralePneus.
-      if (!manualSupplier && site?.id && !siteSupplier.data) {
+      if (!manualSupplier && submittedSite?.id && !siteSupplier.data) {
         const fresh = await siteSupplier.refetch();
         if (fresh.error) throw new Error("Fournisseur par défaut du site indisponible : réessayez.");
-        supplier = siteQuoteSupplierMode(fresh.data, site.code);
+        supplier = siteQuoteSupplierMode(fresh.data, submittedSite.code);
       }
-      return quoteTiresWithSupplier({
-        size,
-        load: form.load.trim() || null,
-        speed: form.speed.trim().toUpperCase() || null,
-        requestedBrand: form.brand.trim() || null,
-        quantity: form.quantity,
-        engine: data,
-        supplier,
-        siteId: site?.id ?? null,
-        siteCode: site?.code ?? null,
+      if (!stillCurrent()) return;
+      const snapshot: QuoteSnapshot = { size, load: submittedForm.load.trim() || null,
+        speed: submittedForm.speed.trim().toUpperCase() || null, requestedBrand: submittedForm.brand.trim() || null,
+        quantity: submittedForm.quantity, engine: data, siteId: submittedSite?.id ?? null, siteCode: submittedSite?.code ?? null };
+      const nextSession = new QuotePreloadSession(snapshot, supplier, collectPreloadedQuoteSource, () => {
+        if (stillCurrent()) refresh(n => n + 1);
       });
-    },
-    onSuccess: (r) => {
-      setResult(r);
-      setSavedId(null);
-      setAdjust(0);
-      if (r.warning) toast.warning(r.warning);
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Chiffrage impossible"),
-  });
-
-  /** Validation du formulaire : bouton « Chiffrer » et touche Entrée. */
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!size || quote.isPending) return;
-    quote.mutate();
+      writer.current = new QuoteSelectionWriter<SavedSelection>(
+        value => saveTireQuote({ form: value.form, size, offers: value.offers, siteId: snapshot.siteId,
+          siteLabel: submittedLabel, userId: user?.id ?? null, userName: displayName ?? "", marginAdjustmentPct: value.adjust }),
+        (id, value) => updateTireQuoteOffers({ id, offers: value.offers, marginAdjustmentPct: value.adjust, customer: value.form }),
+        id => { if (stillCurrent()) { setSavedId(id); setSaveError(false); } },
+        () => { if (stillCurrent()) { setSaveError(true); toast.error("Enregistrement non confirmé : vérifier l’historique avant de rechiffrer."); } },
+        (a, b) => a.offers === b.offers && a.adjust === b.adjust && a.form.customerName === b.form.customerName && a.form.plate === b.form.plate && a.form.vehicleLabel === b.form.vehicleLabel,
+      );
+      currentSession.current = nextSession;
+      setSession(nextSession);
+      nextSession.start();
+    } catch (error) {
+      if (stillCurrent()) toast.error(error instanceof Error ? error.message : "Chiffrage impossible");
+    } finally { if (stillCurrent()) setPreparing(false); }
+  }
+  const quotePending = preparing || Boolean(session && !result && session.sources.some(s => s.mode === session.selected && s.status === "pending"));
+  const supplierLabel = (mode: QuoteSupplierMode) => mode === "top_price" ? "Top Prix" : mode === "faurie" ? "Faurie" : QUOTE_TIRE_SUPPLIERS.find(s => s.key === mode)?.shortLabel ?? mode;
+  function chooseSupplier(mode: QuoteSupplierMode) {
+    selectionVersion.current += 1;
+    setSupplierChoice({ siteKey: supplierSiteKey, mode });
+    session?.select(mode);
   }
 
   /** Prix affichés : offres standard du moteur partagé + levier de marge. */
   const offers = useMemo(
-    () => (result ? adjustOffersMargin(quoteOffers(result), adjust) : []),
-    [result, adjust],
+    () => (result ? quoteModeSnapshot(adjustOffersMargin(quoteOffers(result), adjust), activeSupplier) : []),
+    [result, adjust, activeSupplier],
   );
 
   /** Top prix : alternatives par marque (offres déjà consultées, aucune nouvelle recherche). */
   const [gridRev, setGridRev] = useState(0);
   const rotateFor = (slotKey: string) => {
-    if (!result?.pool || !result.required || !engine.data) return null;
+    if (!result?.pool || !result.required || !session) return null;
     const slot = result.grid.find((g) => g.slot === slotKey);
     if (!slot || !slot.tier || !slot.season) return null;
     const alts = topPriceBrandAlternatives({
-      offers: result.pool, brands: engine.data.brands, tier: slot.tier, season: slot.season, required: result.required,
+      offers: result.pool, brands: session.snapshot.engine.brands, tier: slot.tier, season: slot.season, required: result.required,
     });
     const current = slot.available ? slot.brand : null;
     const next = nextTopPriceAlternative(alts, current);
@@ -222,49 +264,54 @@ function TireQuotePage() {
       return { disabled: true, reason: "Aucune autre marque conforme dans cette gamme et saison", onClick: () => {}, onPrev: () => {} };
     }
     const apply = (pick: typeof next) => {
-      const settings = engine.data?.settings ?? null;
-      const req = result.required!;
-      setResult((r) =>
-        r ? { ...r, grid: r.grid.map((g) => (g.slot === slotKey ? topPriceSlotWith(g, pick, r.quantity, settings, req) : g)) } : r,
-      );
+      const settings = session.snapshot.engine.settings;
+      const req = result.required;
+      if (!req || !session) return;
+      selectionVersion.current += 1;
+      session.replace({ ...result, grid: result.grid.map(g => g.slot === slotKey ? topPriceSlotWith(g, pick, result.quantity, settings, req) : g) });
       setGridRev((n) => n + 1);
     };
     return { disabled: false, reason: "", onClick: () => apply(next), onPrev: () => apply(prev) };
   };
 
-  /* Enregistrement automatique : création unique, puis mise à jour de la même
-     ligne à chaque mouvement du levier (petit délai anti-rafale). */
+  // Only the displayed selection enqueues a write. Background replies for other modes
+  // retain the same result object and cannot trigger this effect. Partial Top Prix is not archived.
   useEffect(() => {
-    if (!result || !size || savedId || creatingRef.current === result) return;
-    creatingRef.current = result;
-    void saveTireQuote({
-      form,
-      size,
-      offers,
-      siteId: site?.id ?? null,
-      siteLabel,
-      userId: user?.id ?? null,
-      userName: displayName ?? "",
-      marginAdjustmentPct: adjust,
-    })
-      .then((id) => setSavedId(id))
-      .catch((e) =>
-        toast.error(e instanceof Error ? e.message : "Enregistrement automatique impossible"),
-      );
+    const activeWriter = writer.current;
+    if (!result || !session?.canSave || !activeWriter) return;
+    const token = generation.current;
+    setSaving(true);
+    activeWriter.enqueue({ form: { ...form }, offers, adjust });
+    void activeWriter.flush().then(() => { if (generation.current === token) setSaving(false); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [result, size, savedId]);
+  }, [result, session?.canSave]);
 
+  // Customer/margin edits retain the existing short anti-burst delay. The writer
+  // coalesces these with switches and skips identical snapshots.
   useEffect(() => {
-    if (!savedId || !result) return undefined;
-    const t = window.setTimeout(() => {
-      void updateTireQuoteOffers({ id: savedId, offers, marginAdjustmentPct: adjust, customer: form }).catch(() => {
-        /* la mise à jour repartira au prochain mouvement */
-      });
-    }, 500);
-    return () => window.clearTimeout(t);
+    const activeWriter = writer.current;
+    if (!result || !session?.canSave || !activeWriter) return undefined;
+    const token = generation.current;
+    setSaving(true);
+    const timer = window.setTimeout(() => {
+      activeWriter.enqueue({ form: { ...form }, offers, adjust });
+      void activeWriter.flush().then(() => { if (generation.current === token) setSaving(false); });
+    }, 250);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedId, adjust, gridRev, form.customerName, form.plate, form.vehicleLabel]);
+  }, [result, session?.canSave, adjust, gridRev, form.customerName, form.plate, form.vehicleLabel]);
 
+  async function openHistory(e: React.MouseEvent<HTMLAnchorElement>) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    const activeWriter = writer.current;
+    if (result && session?.canSave && activeWriter) {
+      activeWriter.enqueue({ form: { ...form }, offers, adjust });
+      await activeWriter.flush();
+      if (activeWriter.hasError) { toast.error("Enregistrement non confirmé : vérifier l’historique avant de rechiffrer."); }
+    }
+    await navigate({ to: "/devis/pneus/historique" });
+  }
 
   /** Impression : le devis est déjà auto-enregistré, on ouvre le PDF A4. */
   const [printing, setPrinting] = useState(false);
@@ -275,9 +322,16 @@ function TireQuotePage() {
   }, []);
   const clearQuotePhotos = () => { sessionStorage.removeItem(QUOTE_PHOTOS_KEY); setQuotePhotos([]); };
   async function openPdf() {
-    if (!result || !size) return;
+    if (!result || !size || !session?.canSave) return;
+    const token = generation.current;
+    const version = selectionVersion.current;
+    const activeWriter = writer.current;
     setPrinting(true);
     try {
+      activeWriter?.enqueue({ form: { ...form }, offers, adjust });
+      await activeWriter?.flush();
+      if (generation.current !== token || selectionVersion.current !== version) return;
+      if (activeWriter?.hasError) throw new Error("Enregistrement non confirmé : impression suspendue pour préserver l’historique.");
       const blob = await buildTireQuotePdf(
         {
           site: site ?? null,
@@ -296,7 +350,7 @@ function TireQuotePage() {
         offers,
         quotePhotos,
       );
-      openPdfBlob(blob, `devis-pneus-${result.size.replace(/\W+/g, "-")}.pdf`);
+      if (generation.current === token && selectionVersion.current === version) openPdfBlob(blob, `devis-pneus-${result.size.replace(/\W+/g, "-")}.pdf`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Impression impossible");
     } finally {
@@ -311,7 +365,7 @@ function TireQuotePage() {
       subtitle={siteLabel}
       back={{ to: "/" }}
       right={
-        offers.length ? (
+        offers.length && session?.canSave ? (
           <button
             onClick={() => void openPdf()}
             aria-label="Imprimer le devis"
@@ -344,10 +398,7 @@ function TireQuotePage() {
                 const mode = e.target.value === TOP_PRICE_OPTION || e.target.value === FAURIE_OPTION
                   ? parseQuoteSupplierMode(e.target.value === TOP_PRICE_OPTION ? "top_price" : "faurie")
                   : parseQuoteSupplierMode(e.target.value);
-                setSupplierChoice({ siteKey: supplierSiteKey, mode });
-                setResult(null);
-                setSavedId(null);
-                setAdjust(0);
+                chooseSupplier(mode);
               }}
               className="w-full max-w-56 rounded-lg border border-border bg-background px-3 py-2 text-sm font-semibold"
             >
@@ -449,10 +500,10 @@ function TireQuotePage() {
 
           <button
             type="submit"
-            disabled={!size || quote.isPending}
+            disabled={!size || quotePending}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-5 text-base font-extrabold uppercase tracking-wide text-brand-foreground disabled:opacity-50"
           >
-            {quote.isPending ? <Loader2 className="h-5 w-5 animate-spin" /> : null}
+            {quotePending ? <Loader2 className="h-5 w-5 animate-spin" /> : null}
             {form.brand.trim() ? "Chiffrer (7 offres)" : "Chiffrer (6 offres)"}
           </button>
           {!size ? (
@@ -462,9 +513,34 @@ function TireQuotePage() {
           ) : null}
         </form>
 
+        {session ? (
+          <div className="space-y-2 border-b border-border pb-3 print:hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="text-sm">{supplierLabel(session.selected)}</strong>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild><Button variant="outline" size="sm"><ArrowLeftRight />Changer de fournisseur</Button></DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuRadioGroup value={session.selected} onValueChange={v => chooseSupplier(parseQuoteSupplierMode(v))}>
+                    {session.sources.map(source => <DropdownMenuRadioItem key={source.mode} value={source.mode}>
+                      <span>{supplierLabel(source.mode)}</span><span className="ml-auto text-xs text-muted-foreground">{source.status === "pending" ? "En cours" : source.status === "ready" ? "Prêt" : "Indisponible"}</span>
+                    </DropdownMenuRadioItem>)}
+                    <DropdownMenuRadioItem value="top_price"><span>Top Prix</span><span className="ml-auto text-xs text-muted-foreground">{session.settled ? "Prêt" : "En cours"}</span></DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+            <p className="text-xs text-muted-foreground" role="status">
+              {session.selected === "top_price" && !session.settled ? `Comparaison provisoire · ${session.completed}/${session.sources.length} sources consultées` : !result ? "Consultation en cours…" : null}
+              {session.selected === "top_price" && session.settled ? `Comparaison terminée · ${session.completed}/${session.sources.length} sources consultées` : null}
+            </p>
+            {session.sources.filter(s => s.status === "unavailable").map(source => <p key={source.mode} className="text-xs text-destructive">{supplierLabel(source.mode)} indisponible : {source.reply?.warning || "consultation impossible"}</p>)}
+          </div>
+        ) : null}
+
         {result ? (
-          <>
-            <MarginLever value={adjust} onChange={setAdjust} />
+          <div className={!session?.canSave ? "space-y-4 print:hidden" : "space-y-4"}>
+            {result.warning ? <p className="text-xs text-muted-foreground print:hidden">{result.warning}</p> : null}
+            <MarginLever value={adjust} onChange={changeMargin} />
 
             <TireQuoteSheet
               internal
@@ -483,12 +559,12 @@ function TireQuotePage() {
                 speedIndex: form.speed.trim().toUpperCase() || null,
               }}
               offers={offers}
-              rotate={result.pool ? rotateFor : undefined}
+              rotate={result.pool && (session?.selected !== "top_price" || session.settled) ? rotateFor : undefined}
             />
 
             <button
               type="button"
-              disabled={printing}
+              disabled={printing || !session?.canSave}
               onClick={() => void openPdf()}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-4 text-sm font-extrabold uppercase text-brand-foreground disabled:opacity-50 print:hidden"
             >
@@ -496,7 +572,7 @@ function TireQuotePage() {
               Imprimer le devis
             </button>
             <p className="text-center text-xs text-muted-foreground print:hidden">
-              {savedId ? "Devis enregistré automatiquement dans l'historique." : "Enregistrement en cours…"}
+              {!session?.canSave ? session?.selected === "top_price" ? "Comparaison provisoire — impression et enregistrement à la fin des consultations." : "Fournisseur indisponible — aucun devis enregistré pour cette sélection." : saveError ? "Enregistrement non confirmé." : saving ? "Enregistrement en cours…" : savedId ? "Devis enregistré automatiquement dans l'historique." : "Enregistrement en cours…"}
             </p>
             {quotePhotos.length ? (
               <p className="text-center text-xs text-muted-foreground print:hidden">
@@ -504,11 +580,12 @@ function TireQuotePage() {
                 <button type="button" onClick={clearQuotePhotos} className="font-bold underline">Retirer</button>
               </p>
             ) : null}
-          </>
+          </div>
         ) : null}
 
         <Link
           to="/devis/pneus/historique"
+          onClick={e => void openHistory(e)}
           className="flex items-center justify-center gap-2 rounded-xl border-2 border-border bg-card px-4 py-4 text-sm font-extrabold uppercase print:hidden"
         >
           <History className="h-5 w-5 text-brand" /> Historique des devis

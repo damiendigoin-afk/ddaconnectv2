@@ -139,9 +139,43 @@ export async function runTopPrice(
   const fau = fFn ? fFn().catch((e) => ({ ok: false, offers: [] as TireOffer[], warning: `Faurie : ${errText(e)}` })) : null;
   const [ete, qs, leg, dist, fr] = await Promise.all([all("ete"), all("quatre_saisons"), legacy, dc, fau]);
 
+  const ranked = buildTopPriceFromOffers(args, [...ete.offers, ...qs.offers, ...leg.offers, ...engine.catalog, ...dist.offers, ...(fr?.offers ?? [])]);
+  const { pool: offers, required, grid, requested } = ranked;
+
+  const warnings = [ete.warning, qs.warning, leg.warning, dist.warning, fr?.warning ?? ""].filter(Boolean);
+  const unclassified = unclassifiedBrands(
+    offers.map((o) => ({ brand: o.brand, tier: o.tier })),
+    configuredTierMap(engine.brands),
+  );
+  const divergent = divergentSourceBrands(engine.brands, offers);
+  if (divergent.length) warnings.push(`Top prix — classements fournisseurs divergents (exclues, à vérifier) : ${divergent.join(", ")}.`);
+  if (unclassified.length) warnings.push(`Top prix — marques non classées (exclues) : ${unclassified.join(", ")}.`);
+  return {
+    size: args.size,
+    quantity: args.quantity,
+    requestedBrand: args.requestedBrand,
+    requested,
+    grid,
+    warning: [...new Set(warnings)].join(" "),
+    pool: offers,
+    required,
+    sources: [
+      { source: "centralepneus", ok: ete.ok || qs.ok || leg.ok },
+      { source: "districash", ok: dist.ok },
+      ...(fr ? [{ source: "faurie" as const, ok: fr.ok }] : []),
+    ],
+  };
+}
+
+/** Pure ranking shared by the existing full consultation and internal progressive snapshots. */
+export function buildTopPriceFromOffers(
+  args: Parameters<typeof runTopPrice>[0],
+  consulted: TireOffer[],
+): Omit<TopPriceResult, "sources" | "warning"> {
+  const { engine } = args;
   const seen = new Set<string>();
   const offers: TireOffer[] = [];
-  for (const o of [...ete.offers, ...qs.offers, ...leg.offers, ...engine.catalog, ...dist.offers, ...(fr?.offers ?? [])]) {
+  for (const o of consulted) {
     const k = String(o.id);
     if (seen.has(k)) continue;
     seen.add(k);
@@ -171,29 +205,7 @@ export async function runTopPrice(
     return { ...best, slot: slot.slot, kind: slot.kind, title: slot.title, tier: slot.tier, season: slot.season };
   });
 
-  const warnings = [ete.warning, qs.warning, leg.warning, dist.warning, fr?.warning ?? ""].filter(Boolean);
-  const unclassified = unclassifiedBrands(
-    offers.map((o) => ({ brand: o.brand, tier: o.tier })),
-    configuredTierMap(engine.brands),
-  );
-  const divergent = divergentSourceBrands(engine.brands, offers);
-  if (divergent.length) warnings.push(`Top prix — classements fournisseurs divergents (exclues, à vérifier) : ${divergent.join(", ")}.`);
-  if (unclassified.length) warnings.push(`Top prix — marques non classées (exclues) : ${unclassified.join(", ")}.`);
-  const requested =
-    args.requestedBrand && identical ? { ...identical, title: `Marque demandée : ${args.requestedBrand}` } : null;
-  return {
-    size: args.size,
-    quantity: args.quantity,
-    requestedBrand: args.requestedBrand,
-    requested,
-    grid,
-    warning: [...new Set(warnings)].join(" "),
-    pool: offers,
-    required,
-    sources: [
-      { source: "centralepneus", ok: ete.ok || qs.ok || leg.ok },
-      { source: "districash", ok: dist.ok },
-      ...(fr ? [{ source: "faurie" as const, ok: fr.ok }] : []),
-    ],
-  };
+  const requested = args.requestedBrand && identical
+    ? { ...identical, title: `Marque demandée : ${args.requestedBrand}` } : null;
+  return { size: args.size, quantity: args.quantity, requestedBrand: args.requestedBrand, requested, grid, pool: offers, required };
 }

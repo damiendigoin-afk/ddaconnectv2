@@ -1,3 +1,10 @@
+## Devis pneus interne — préchargement et bascule (28/11/2026)
+- [x] Une consultation par source/site/critères ; devis choisi immédiat et Top Prix progressif partagé
+- [x] Bascule en mémoire, alternatives et marge conservées ; isolation des recherches obsolètes
+- [x] Une création et écritures sérialisées de la sélection explicite, aucun enregistrement des préchargements
+- [x] 119 tests ciblés, écran connecté simulé, historique/PDF et téléphone vérifiés sans écriture réelle ; compilation OK
+- Limites : aucun appel fournisseur réel dans cette recette ; consultations déjà lancées non annulées côté fournisseur mais réponses obsolètes ignorées ; Top Prix provisoire non imprimable/non enregistré, alternatives activées après fin de comparaison ; aucune publication
+
 ## Fournisseur pneus par défaut par site (28/11/2026)
 - [x] Ajouter Faurie (Castels uniquement) et Top prix au paramétrage, sans modifier les défauts existants
 - [x] Appliquer le défaut chargé au devis interne et au chiffrage automatique, y compris après changement de site
