@@ -41,9 +41,11 @@ export type TopPriceSources = {
   centraleLegacy: (brands: string[]) => Promise<CentraleLegacy>;
   /** null : aucun compte Districash résolu (site absent). */
   districash: (() => Promise<DistricashRes>) | null;
+  /** Écran interne Castels seulement : offres Faurie déjà converties. Absent = non consulté. */
+  faurie?: (() => Promise<{ ok: boolean; offers: TireOffer[]; warning: string }>) | null;
 };
 
-export type TopPriceSourceStatus = { source: "centralepneus" | "districash"; ok: boolean };
+export type TopPriceSourceStatus = { source: "centralepneus" | "districash" | "faurie"; ok: boolean };
 
 export type TopPriceResult = {
   size: string;
@@ -130,11 +132,14 @@ export async function runTopPrice(
         .catch((e) => ({ ok: false, offers: [] as TireOffer[], warning: `Districash : ${errText(e)}` }))
     : Promise.resolve({ ok: false, offers: [] as TireOffer[], warning: "Districash : aucun site sélectionné." });
 
-  const [ete, qs, leg, dist] = await Promise.all([all("ete"), all("quatre_saisons"), legacy, dc]);
+  const fFn = sources.faurie ?? null;
+  // Une coupure Faurie ne prive jamais Top prix des autres sources.
+  const fau = fFn ? fFn().catch((e) => ({ ok: false, offers: [] as TireOffer[], warning: `Faurie : ${errText(e)}` })) : null;
+  const [ete, qs, leg, dist, fr] = await Promise.all([all("ete"), all("quatre_saisons"), legacy, dc, fau]);
 
   const seen = new Set<string>();
   const offers: TireOffer[] = [];
-  for (const o of [...ete.offers, ...qs.offers, ...leg.offers, ...engine.catalog, ...dist.offers]) {
+  for (const o of [...ete.offers, ...qs.offers, ...leg.offers, ...engine.catalog, ...dist.offers, ...(fr?.offers ?? [])]) {
     const k = String(o.id);
     if (seen.has(k)) continue;
     seen.add(k);
@@ -164,7 +169,7 @@ export async function runTopPrice(
     return { ...best, slot: slot.slot, kind: slot.kind, title: slot.title, tier: slot.tier, season: slot.season };
   });
 
-  const warnings = [ete.warning, qs.warning, leg.warning, dist.warning].filter(Boolean);
+  const warnings = [ete.warning, qs.warning, leg.warning, dist.warning, fr?.warning ?? ""].filter(Boolean);
   const unclassified = unclassifiedBrands(
     offers.map((o) => ({ brand: o.brand, tier: o.tier })),
     configuredTierMap(engine.brands),
@@ -186,6 +191,7 @@ export async function runTopPrice(
     sources: [
       { source: "centralepneus", ok: ete.ok || qs.ok || leg.ok },
       { source: "districash", ok: dist.ok },
+      ...(fr ? [{ source: "faurie" as const, ok: fr.ok }] : []),
     ],
   };
 }

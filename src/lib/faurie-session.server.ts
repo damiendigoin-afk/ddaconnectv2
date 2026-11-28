@@ -13,6 +13,7 @@ const P = {
   menu: "/autoconnect/jsp/menu.jsp",
   catalogue: "/autoconnect/jsp/PR/catalogue/catalogue.jsp",
   search: "/autoconnect/jsp/PR/catalogue/rechercheAutre.jsp",
+  tyre: "/autoconnect/jsp/PR/catalogue/recherchePneu.jsp",
   results: "/autoconnect/jsp/PR/catalogue/resultats.jsp",
 } as const;
 const ALLOWED = new Set<string>([FAURIE_ENTRY, ...Object.values(P)]);
@@ -127,11 +128,13 @@ export type FaurieSessionResult = {
   steps: FaurieStep[];
   resultsHtml: string | null;
   structure?: Record<string, ReturnType<typeof faurieStructure>>;
+  tyreResults?: { season: string; html: string }[];
 };
 
 /** Une tentative : connexion → menu → catalogue → (recherche exacte si référence). */
 export async function faurieLoginAndSearch(
   username: string, password: string, reference: string | null, signal: AbortSignal, withStructure = false,
+  tyre: FaurieTyreQuery | null = null,
 ): Promise<FaurieSessionResult> {
   const jar: Jar = new Map();
   const steps: FaurieStep[] = [];
@@ -176,6 +179,24 @@ export async function faurieLoginAndSearch(
   stage = "catalogue";
   const cat = await step("Catalogue", P.catalogue, catFields);
   if (bad(cat)) return done(bad(cat), false, null, faurieAntiRobot(cat.html));
+  if (tyre) {
+    const tyreOpen = faurieAction(cat.html, P.tyre);
+    if (!tyreOpen) return done("Catalogue reçu, mais recherche pneus introuvable.", true);
+    stage = "search";
+    const tf = await step("Recherche pneus", P.tyre, tyreOpen);
+    if (bad(tf)) return done(bad(tf), true, null, faurieAntiRobot(tf.html));
+    const fields = faurieTyreFields(tf.html, tyre);
+    if (!fields) return done("Formulaire de recherche pneus non reconnu.", true);
+    stage = "results";
+    const tyreResults: { season: string; html: string }[] = [];
+    for (const season of tyre.seasons) {
+      if (season && !faurieSelectOptions(tf.html, "saisonPneu").includes(season)) return done(`Saison « ${season} » absente du formulaire Faurie.`, true);
+      const res = await step(season ? `Résultats pneus ${season}` : "Résultats pneus", P.results, { ...fields, saisonPneu: season });
+      if (bad(res)) return { ...done(bad(res), true, null, faurieAntiRobot(res.html)), tyreResults };
+      tyreResults.push({ season, html: res.html });
+    }
+    return { ...done(null, true), tyreResults };
+  }
   const searchFields = faurieAction(cat.html, P.search);
   if (!searchFields) return done("Catalogue reçu, mais action de recherche par référence introuvable.", false);
 
@@ -190,4 +211,41 @@ export async function faurieLoginAndSearch(
   const res = await step("Résultats", P.results, { ...resFields, reference });
   if (bad(res)) return done(bad(res), true, null, faurieAntiRobot(res.html));
   return done(null, true, res.html);
+}
+
+export type FaurieTyreQuery = { width: string; height: string; diameter: string; seasons: string[] };
+
+export function faurieSelectOptions(html: string, name: string): string[] {
+  const i = html.search(new RegExp(`<select\\b[^>]*name="${name}"`, "i"));
+  if (i < 0) return [];
+  const seg = html.slice(i, html.indexOf("</select>", i));
+  return [...seg.matchAll(/<option\b[^>]*value="([^"]*)"/gi)].map((m) => decode(m[1] ?? ""));
+}
+
+/** Un seul accès Faurie à la fois et 10 s minimum entre deux connexions (recette et devis). */
+let faurieBusy = false;
+let faurieLast = 0;
+export async function withFaurieSlot<T>(fn: () => Promise<T>): Promise<T | "busy" | "too_soon"> {
+  if (faurieBusy) return "busy";
+  if (Date.now() - faurieLast < 10_000) return "too_soon";
+  faurieBusy = true; faurieLast = Date.now();
+  try { return await fn(); } finally { faurieBusy = false; }
+}
+
+/** Champs de la recherche pneus observée : action vers resultats.jsp + champs dimension du formulaire. */
+export function faurieTyreFields(html: string, q: FaurieTyreQuery): Fields | null {
+  const base = faurieAction(html, P.results);
+  if (!base || !("largeur" in base) || !("hauteur" in base) || !("diametre" in base)) return null;
+  const options = (name: string) => faurieSelectOptions(html, name);
+  // Seules les valeurs proposées par le formulaire sont envoyées (aucune dimension devinée).
+  for (const [k, v] of [["largeur", q.width], ["hauteur", q.height], ["diametre", q.diameter]] as const)
+    if (!options(k).includes(v)) return null;
+  const out: Fields = { ...base, largeur: q.width, hauteur: q.height, diametre: q.diameter, charge: "", vitesse: "", saisonPneu: "", referencePneu: "" };
+  // Cases à cocher : envoyées seulement si cochées par défaut (comportement navigateur).
+  for (const tag of html.match(/<input\b[^>]*type="checkbox"[^>]*>/gi) ?? []) {
+    const name = /name="([^"]+)"/i.exec(tag)?.[1];
+    if (!name || !(name in out)) continue;
+    if (/\schecked\b/i.test(tag.replace(/data-checked-if="[^"]*"/gi, ""))) out[name] = "on"; else delete out[name];
+  }
+  return out;
 }

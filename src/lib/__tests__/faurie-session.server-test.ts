@@ -67,3 +67,32 @@ describe("Faurie — montants HT et prix de vente DDA", () => {
     expect(faurieDdaSale("pneu", null, settings)).toBeNull();
   });
 });
+
+import { faurieTyreFields } from "../faurie-session.server";
+import { authorizeFaurieQuote } from "../faurie-access.server";
+
+describe("Faurie — recherche pneus par dimension et cloisonnement Castels", () => {
+  const form = `<input class="formRechRef" name="idSession" value="S"/><select class="formRechRef largeur" name="largeur"><option value="195">195</option></select>
+    <select class="formRechRef" name="hauteur"><option value="65">65</option></select><select class="formRechRef" name="diametre"><option value="15">15</option></select>
+    <select class="formRechRef" name="saisonPneu"><option value="ETE">ETE</option></select>
+    <input name="seulementReferencesGerees" class="switch formRechRef" type="checkbox" data-checked-if="resetBtn{1}" checked>
+    <input name="seulementEnPromo" class="switch formRechRef" type="checkbox" data-checked-if="resetBtn{0}">
+    <button formaction="/autoconnect/jsp/PR/catalogue/resultats.jsp?x=1" data-form="formRechRef"></button>`;
+  it("envoie seulement les dimensions proposées par le formulaire et les cases cochées", () => {
+    const f = faurieTyreFields(form, { width: "195", height: "65", diameter: "15", seasons: ["ETE"] })!;
+    expect(f).toEqual(expect.objectContaining({ largeur: "195", hauteur: "65", diametre: "15", idSession: "S", seulementReferencesGerees: "on" }));
+    expect("seulementEnPromo" in f).toBe(false);
+    expect(faurieTyreFields(form, { width: "205", height: "65", diameter: "15", seasons: [] })).toBeNull();
+  });
+  const ctx = (o: { active?: boolean; access?: boolean } = {}) => {
+    const q: Record<string, unknown> = {};
+    Object.assign(q, { select: () => q, eq: () => q, maybeSingle: async () => ({ data: { id: "castels", code: "castillon", active: true }, error: null }) });
+    return { userId: "u", supabase: { rpc: async (n: string) => ({ data: n === "is_active_user" ? o.active ?? true : o.access ?? true, error: null }), from: () => q } as never };
+  };
+  it("autorise un utilisateur actif ayant accès à Castels, refuse Lalinde, inactif ou sans accès", async () => {
+    await expect(authorizeFaurieQuote(ctx(), "castels")).resolves.toBe("castels");
+    await expect(authorizeFaurieQuote(ctx(), "lalinde")).rejects.toThrow("limité au garage Castels");
+    await expect(authorizeFaurieQuote(ctx({ active: false }), "castels")).rejects.toThrow();
+    await expect(authorizeFaurieQuote(ctx({ access: false }), "castels")).rejects.toThrow("non autorisé");
+  });
+});

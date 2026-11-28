@@ -58,3 +58,12 @@ export const searchFaurieReference = createServerFn({ method: "POST" })
     const { runFaurieRecipe } = await import("./faurie-recipe.server");
     return runFaurieRecipe(context, { ...data, action: "search" });
   });
+export const fetchFaurieTyreRows = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => siteSchema.extend({
+    width: z.string().regex(/^\d{3}$/), height: z.string().regex(/^\d{2}$/), diameter: z.string().regex(/^\d{2}$/),
+  }).parse(input))
+  .handler(async ({ data, context }) => {
+    const { faurieTyreSearchForSite } = await import("./faurie-tyres.server");
+    return faurieTyreSearchForSite(context, data);
+  });

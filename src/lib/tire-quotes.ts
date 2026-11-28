@@ -12,6 +12,8 @@ import { fetchPublicTireOffers, fetchPublicTireOffersAllBrands } from "./tire-pr
 import type { DistricashRow } from "./districash";
 import { districashOffersOf, runTopPrice } from "./tire-top-price-core";
 import { fetchDistricashQuoteRows } from "./districash-quote.functions";
+import { fetchFaurieTyreRows } from "./faurie.functions";
+import { faurieTyreOffers, type FaurieTyreRes } from "./faurie-tyres";
 import type { QuoteTireSupplierKey } from "./tires";
 import {
   buildSevenOffers,
@@ -23,6 +25,7 @@ import {
   publicItemsToOffers,
   publicItemsToTopPriceOffers,
   configuredTierMap,
+  tierOfBrand,
   type BrandTierRow,
   type PublicTireItem,
   type SevenOffer,
@@ -140,7 +143,7 @@ export type ManualQuoteResult = {
   grid: SevenOffer[];
   /** Message de consultation tarifaire (jamais de prix simulé). */
   warning: string;
-  /** Top prix seulement : offres consultées et exigences, pour « Autre marque, même gamme ». */
+  /** Offres consultées (fournisseur unique ou Top prix) et exigences, pour les flèches d'alternatives. */
   pool?: TireOffer[];
   required?: { size: string | null; load: string | null; speed: string | null };
 };
@@ -153,9 +156,21 @@ type SupplierFetchArgs = {
   requestedBrand: string | null;
   quantity: number;
   engine: TireEngineData;
-  supplier: QuoteTireSupplierKey;
+  supplier: QuoteSupplierMode;
   siteId?: string | null;
 };
+
+/** Mode fournisseur du devis interne : fournisseurs habituels + Faurie (Castels uniquement, contrôlé côté serveur). */
+export type QuoteSupplierMode = QuoteTireSupplierKey | "faurie";
+
+const faurieDims = (size: string) => /^(\d{3})\/(\d{2})R(\d{2})$/.exec(normalizeTireSize(size));
+
+async function faurieOffersFor(siteId: string, size: string, quantity: number, engine: TireEngineData) {
+  const m = faurieDims(size);
+  if (!m) return { ok: false, offers: [] as TireOffer[], warning: "Faurie : dimension non reconnue." };
+  const res = await fetchFaurieTyreRows({ data: { siteId, width: m[1]!, height: m[2]!, diameter: m[3]! } });
+  return { ok: res.ok, ...faurieTyreOffers(res as FaurieTyreRes, quantity, (b) => tierOfBrand(engine.brands, b)) };
+}
 
 /** Offres réellement consultées chez UN fournisseur (aucun prix simulé). */
 async function collectSupplierOffers(args: SupplierFetchArgs): Promise<{ offers: TireOffer[]; warning: string }> {
@@ -169,6 +184,14 @@ async function collectSupplierOffers(args: SupplierFetchArgs): Promise<{ offers:
     const res = await fetchPublicTireOffers({ data: { size: args.size, brands: neededBrands } });
     if (res.ok) items = res.items as PublicTireItem[];
     else warning = res.error;
+  } else if (supplier === "faurie") {
+    catalog = [];
+    if (!args.siteId) warning = "Faurie : aucun site sélectionné.";
+    else {
+      const f = await faurieOffersFor(args.siteId, args.size, args.quantity, engine);
+      catalog = f.offers;
+      warning = f.warning;
+    }
   } else if (supplier === "districash") {
     // Uniquement des offres Districash réelles (J/J+ avec prix), jamais le catalogue local.
     catalog = [];
@@ -201,6 +224,8 @@ export async function quoteTopPriceTires(args: {
   quantity: number;
   engine: TireEngineData;
   siteId?: string | null;
+  /** Castels : Faurie candidat supplémentaire (contrôle serveur du site). */
+  withFaurie?: boolean;
 }): Promise<ManualQuoteResult> {
   const m = /^(\d{3})\/(\d{2})R(\d{2})$/.exec(normalizeTireSize(args.size));
   const siteId = args.siteId ?? null;
@@ -223,6 +248,7 @@ export async function quoteTopPriceTires(args: {
             return { ok: r.ok, rows: r.rows as DistricashRow[], error: r.error, consultedAt: r.consultedAt };
           }
         : null,
+    faurie: siteId && args.withFaurie ? () => faurieOffersFor(siteId, args.size, args.quantity, args.engine) : null,
   });
 }
 
@@ -239,7 +265,7 @@ export async function quoteManualTires(args: {
   quantity: number;
   engine: TireEngineData;
   /** Fournisseur choisi (défaut : comportement historique CentralePneus + catalogue). */
-  supplier?: QuoteTireSupplierKey;
+  supplier?: QuoteSupplierMode;
   /** Site du devis : identifiants Districash propres au site. */
   siteId?: string | null;
 }): Promise<ManualQuoteResult> {
@@ -275,6 +301,9 @@ export async function quoteManualTires(args: {
     requested,
     grid,
     warning,
+    // Offres déjà consultées chez CE fournisseur : flèches d'alternatives sans nouvel appel.
+    pool: consulted,
+    required: { size: args.size, load: args.load, speed: args.speed },
   };
 }
 
@@ -310,9 +339,7 @@ export async function saveTireQuote(args: {
       load_index: form.load || null,
       speed_index: form.speed || null,
       requested_brand: form.brand.trim() || null,
-      customer_name: form.customerName.trim() || null,
-      plate: form.plate.trim().toUpperCase() || null,
-      vehicle_label: form.vehicleLabel.trim() || null,
+      ...tireQuoteCustomerFields(form),
       quantity: form.quantity,
       margin_adjustment_pct: args.marginAdjustmentPct ?? 0,
       offers: args.offers as never,
@@ -327,16 +354,28 @@ export async function saveTireQuote(args: {
  * Mise à jour du devis déjà auto-enregistré (mouvement du levier de marge) :
  * on modifie CETTE ligne, jamais de doublon dans l'historique.
  */
+/** Repère client/véhicule normalisé : même règle à la création et aux mises à jour. */
+export function tireQuoteCustomerFields(form: Pick<TireQuoteForm, "customerName" | "plate" | "vehicleLabel">) {
+  return {
+    customer_name: form.customerName.trim() || null,
+    plate: form.plate.trim().toUpperCase() || null,
+    vehicle_label: form.vehicleLabel.trim() || null,
+  };
+}
+
 export async function updateTireQuoteOffers(args: {
   id: string;
   offers: SevenOffer[];
   marginAdjustmentPct: number;
+  /** Valeur courante du repère (modifiable après chiffrage). */
+  customer?: Pick<TireQuoteForm, "customerName" | "plate" | "vehicleLabel">;
 }): Promise<void> {
   const { error } = await supabase
     .from("tire_quotes")
     .update({
       offers: args.offers as never,
       margin_adjustment_pct: args.marginAdjustmentPct,
+      ...(args.customer ? tireQuoteCustomerFields(args.customer) : {}),
     })
     .eq("id", args.id);
   if (error) throw error;

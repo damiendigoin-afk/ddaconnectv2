@@ -40,7 +40,8 @@ export function parseFaurieResults(html: string): FaurieResults {
     const purchaseRaw = text(purchaseCell) || (/<input\b[^>]*\svalue\s*=\s*"([^"]*)"/i.exec(purchaseCell)?.[1] ?? "");
     const dispo = text(c["Dispo."] ?? c["Dispo. "] ?? "");
     const q = /^\d+$/.test(dispo) ? Number(dispo) : null;
-    const brand = text(c["Marque"] ?? "") || null;
+    const brandCell = c["Marque"] ?? "";
+    const brand = (text(brandCell) || /<img\b[^>]*\b(?:title|alt)\s*=\s*"([^"]+)"/i.exec(brandCell)?.[1]?.trim()) || null;
     const [w, h, d] = [text(c["L(mm)"] ?? ""), text(c["H(%)"] ?? ""), text(c['D(")'] ?? "")];
     const load = text(c["Charge"] ?? ""), speed = text(c["Vitesse"] ?? "");
     const isTyre = Boolean(brand || w || load);

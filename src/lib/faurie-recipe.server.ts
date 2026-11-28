@@ -4,12 +4,9 @@ import { authorizeFaurie } from "./faurie-access.server";
 import { readFaurieCredentials, readFaurieStatus } from "./faurie-store.server";
 import { classifyFaurieEvidence, faurieMatch, type FaurieArticleKind, type FaurieDiagnostic } from "./faurie-recipe";
 import { faurieDdaSale, parseFaurieResults } from "./faurie-results";
-import { faurieLoginAndSearch } from "./faurie-session.server";
+import { faurieLoginAndSearch, withFaurieSlot } from "./faurie-session.server";
 
 const DEADLINE_MS = 40_000;
-const MIN_INTERVAL_MS = 10_000;
-let busy = false;
-let lastRun = 0;
 
 /** Consultation lecture seule via le parcours normal du portail (une connexion, aucune relance, aucun panier/devis/commande). */
 export async function runFaurieRecipe(
@@ -24,12 +21,15 @@ export async function runFaurieRecipe(
   const siteId = await authorizeFaurie(context, input.siteId);
   const status = await readFaurieStatus(siteId);
   if (!status.configured) return end({ outcome: "blocked", stage: "configuration", message: "Aucun accès Castels enregistré. Aucun appel fournisseur effectué." });
-  if (busy) return end({ outcome: "rate_limited", stage: "configuration", message: "Une consultation Faurie est déjà en cours. Réessayez dans quelques secondes." });
-  if (Date.now() - lastRun < MIN_INTERVAL_MS) return end({ outcome: "rate_limited", stage: "configuration", message: "Consultation Faurie trop rapprochée (10 s minimum). Aucun appel effectué." });
   const creds = await readFaurieCredentials(siteId);
   if (!creds) return end({ outcome: "blocked", stage: "configuration", message: "Accès Castels incomplets. Aucun appel fournisseur effectué." });
 
-  busy = true; lastRun = Date.now();
+  const slot = await withFaurieSlot(() => consult(creds));
+  if (slot === "busy") return end({ outcome: "rate_limited", stage: "configuration", message: "Une consultation Faurie est déjà en cours. Réessayez dans quelques secondes." });
+  if (slot === "too_soon") return end({ outcome: "rate_limited", stage: "configuration", message: "Consultation Faurie trop rapprochée (10 s minimum). Aucun appel effectué." });
+  return slot;
+
+  async function consult(creds: { username: string; password: string }): Promise<FaurieDiagnostic> {
   const signal = AbortSignal.timeout(DEADLINE_MS);
   try {
     const s = await faurieLoginAndSearch(creds.username, creds.password, input.action === "search" ? input.reference : null, signal);
@@ -64,5 +64,6 @@ export async function runFaurieRecipe(
     const timeout = signal.aborted || (e instanceof Error && e.name === "AbortError");
     return end({ outcome: timeout ? "timeout" : "unusable", stage: "authentification",
       message: timeout ? "Délai Faurie dépassé (40 s). Aucune relance automatique." : "Consultation Faurie interrompue (erreur réseau ou réponse inattendue)." });
-  } finally { busy = false; }
+  }
+  }
 }

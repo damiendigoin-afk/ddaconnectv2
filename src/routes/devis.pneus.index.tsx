@@ -22,7 +22,8 @@ import { blobToDataUrl, compressImage } from "@/lib/photo";
 import { prepareCapture } from "@/lib/photo-capture";
 import { useSite } from "@/lib/site-context";
 import { supabase } from "@/integrations/supabase/client";
-import { QUOTE_TIRE_SUPPLIERS, quoteSupplierKey, type QuoteTireSupplierKey } from "@/lib/tires";
+import { QUOTE_TIRE_SUPPLIERS, quoteSupplierKey } from "@/lib/tires";
+import { FAURIE_SITE_CODE } from "@/lib/faurie";
 import { TOP_PRICE_OPTION } from "@/lib/tire-top-price-source";
 import { suggestBrands } from "@/lib/tire-brands";
 import { analyzeTireLabelPhoto } from "@/lib/tire-ai.functions";
@@ -41,8 +42,11 @@ import {
   updateTireQuoteOffers,
   sizeFromForm,
   type ManualQuoteResult,
+  type QuoteSupplierMode,
   type TireQuoteForm,
 } from "@/lib/tire-quotes";
+
+const FAURIE_OPTION = "__faurie__";
 import type { TireLabelAi, TireWheelAi } from "@/lib/tire-types";
 
 const prefillSearch = (s: Record<string, unknown>) => {
@@ -140,8 +144,11 @@ function TireQuotePage() {
       return quoteSupplierKey(data?.default_supplier);
     },
   });
-  const [supplier, setSupplier] = useState<QuoteTireSupplierKey | null>(null);
-  const activeSupplier: QuoteTireSupplierKey = supplier ?? siteSupplier.data ?? "centralepneus";
+  const [supplier, setSupplier] = useState<QuoteSupplierMode | null>(null);
+  /** Faurie : Castels uniquement (le serveur refuse tout autre site, sans repli). */
+  const faurieSite = site?.code === FAURIE_SITE_CODE;
+  const chosen: QuoteSupplierMode = supplier ?? siteSupplier.data ?? "centralepneus";
+  const activeSupplier: QuoteSupplierMode = chosen === "faurie" && !faurieSite ? (siteSupplier.data ?? "centralepneus") : chosen;
   /** Option « Top prix » du sélecteur Fournisseur (seul point d'entrée). */
   const [topPrice, setTopPrice] = useState(false);
 
@@ -152,6 +159,10 @@ function TireQuotePage() {
     setSavedId(null);
     setAdjust(0);
   };
+
+  /** Repère client/véhicule : même état avant/après chiffrage, sans relancer ni effacer les résultats. */
+  const setCustomer = (patch: Partial<Pick<TireQuoteForm, "customerName" | "plate" | "vehicleLabel">>) =>
+    setForm((f) => ({ ...f, ...patch }));
 
   const size = sizeFromForm(form);
 
@@ -168,6 +179,7 @@ function TireQuotePage() {
           quantity: form.quantity,
           engine: data,
           siteId: site?.id ?? null,
+          withFaurie: faurieSite,
         });
       }
       return quoteManualTires({
@@ -254,13 +266,13 @@ function TireQuotePage() {
   useEffect(() => {
     if (!savedId || !result) return undefined;
     const t = window.setTimeout(() => {
-      void updateTireQuoteOffers({ id: savedId, offers, marginAdjustmentPct: adjust }).catch(() => {
+      void updateTireQuoteOffers({ id: savedId, offers, marginAdjustmentPct: adjust, customer: form }).catch(() => {
         /* la mise à jour repartira au prochain mouvement */
       });
     }, 500);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedId, adjust, gridRev]);
+  }, [savedId, adjust, gridRev, form.customerName, form.plate, form.vehicleLabel]);
 
 
   /** Impression : le devis est déjà auto-enregistré, on ouvre le PDF A4. */
@@ -336,11 +348,11 @@ function TireQuotePage() {
             <span className="shrink-0 font-bold uppercase tracking-widest text-muted-foreground">Fournisseur</span>
             <select
               aria-label="Fournisseur"
-              value={topPrice ? TOP_PRICE_OPTION : activeSupplier}
+              value={topPrice ? TOP_PRICE_OPTION : activeSupplier === "faurie" ? FAURIE_OPTION : activeSupplier}
               onChange={(e) => {
                 const isTop = e.target.value === TOP_PRICE_OPTION;
                 setTopPrice(isTop);
-                if (!isTop) setSupplier(quoteSupplierKey(e.target.value));
+                if (!isTop) setSupplier(e.target.value === FAURIE_OPTION ? "faurie" : quoteSupplierKey(e.target.value));
                 setResult(null);
                 setSavedId(null);
                 setAdjust(0);
@@ -352,6 +364,7 @@ function TireQuotePage() {
                   {s.shortLabel}
                 </option>
               ))}
+              {faurieSite ? <option value={FAURIE_OPTION}>Faurie</option> : null}
               <option value={TOP_PRICE_OPTION}>Top prix</option>
             </select>
           </label>
@@ -431,14 +444,14 @@ function TireQuotePage() {
 
           <BrandField value={form.brand} onChange={(v) => set({ brand: v })} />
 
-          <details className="rounded-lg border border-border p-3">
+          <details className="rounded-lg border border-border p-3" open={result ? true : undefined}>
             <summary className="cursor-pointer text-xs font-bold uppercase text-muted-foreground">
               Client / véhicule (facultatif)
             </summary>
             <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
-              <Field label="Client" value={form.customerName} onChange={(v) => set({ customerName: v })} placeholder="Nom" />
-              <Field label="Immatriculation" value={form.plate} onChange={(v) => set({ plate: v.toUpperCase() })} placeholder="AA-123-BB" />
-              <Field label="Véhicule" value={form.vehicleLabel} onChange={(v) => set({ vehicleLabel: v })} placeholder="Clio V" />
+              <Field label="Client" value={form.customerName} onChange={(v) => setCustomer({ customerName: v })} placeholder="Nom" />
+              <Field label="Immatriculation" value={form.plate} onChange={(v) => setCustomer({ plate: v.toUpperCase() })} placeholder="AA-123-BB" />
+              <Field label="Véhicule" value={form.vehicleLabel} onChange={(v) => setCustomer({ vehicleLabel: v })} placeholder="Clio V" />
             </div>
           </details>
 
