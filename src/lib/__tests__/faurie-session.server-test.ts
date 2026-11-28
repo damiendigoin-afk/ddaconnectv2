@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { assertFauriePath, faurieAction, faurieAntiRobot, faurieLoggedIn } from "../faurie-session.server";
-import { faurieAmount, parseFaurieResults } from "../faurie-results";
+import { faurieAmount, faurieDdaSale, parseFaurieResults } from "../faurie-results";
 
 describe("Faurie — périmètre du parcours portail", () => {
   it("accepte seulement les chemins de consultation connus sur l'hôte épinglé", () => {
@@ -32,7 +32,7 @@ describe("Faurie — lecture du tableau de résultats", () => {
     const r = parseFaurieResults(`<span>1</span> résultat(s)<tbody>${row("214992066R", "87,05 €", "10 ")}</tbody>`);
     expect(r.count).toBe(1);
     expect(r.articles[0]).toEqual(expect.objectContaining({ reference: "214992066R", designation: "CONVERGENT G" }));
-    expect(r.articles[0]?.catalogue).toEqual(expect.objectContaining({ amount: 119.25, currency: "EUR", taxBasis: null }));
+    expect(r.articles[0]?.catalogue).toEqual(expect.objectContaining({ amount: 119.25, currency: "EUR", taxBasis: "HT" }));
     expect(r.articles[0]?.purchase?.amount).toBe(87.05);
     expect(r.articles[0]?.availability).toEqual(expect.objectContaining({ quantity: 10, status: "Disponible" }));
   });
@@ -46,5 +46,24 @@ describe("Faurie — lecture du tableau de résultats", () => {
     expect(faurieAmount("76.38")?.amount).toBe(76.38);
     expect(faurieAmount("1 234,50 €")?.amount).toBe(1234.5);
     expect(faurieAmount("")).toBeNull();
+  });
+});
+
+describe("Faurie — montants HT et prix de vente DDA", () => {
+  const settings = { margin_pct: 20, min_margin_ht: 10 };
+  it("214992066R : achat 87,05 et catalogue 119,25 HT, aucune règle de vente pièce", () => {
+    const purchase = faurieAmount("87,05 €"); const catalogue = faurieAmount("119,25 €");
+    expect(purchase).toEqual(expect.objectContaining({ amount: 87.05, taxBasis: "HT" }));
+    expect(catalogue).toEqual(expect.objectContaining({ amount: 119.25, taxBasis: "HT" }));
+    expect(faurieDdaSale("piece", purchase, settings)).toBeNull();
+  });
+  it("7711647762 : vente DDA = règle pneus existante sur l'achat HT 76,38, jamais le catalogue 114", () => {
+    const sale = faurieDdaSale("pneu", faurieAmount("76.38"), settings);
+    expect(sale).toEqual(expect.objectContaining({ amount: 91.66, taxBasis: "HT", currency: "EUR" }));
+    expect(faurieDdaSale("pneu", faurieAmount("76.38"), { margin_pct: 0, min_margin_ht: 25 })?.amount).toBe(101.38);
+  });
+  it("sans règle de marge ni prix d'achat : Non disponible", () => {
+    expect(faurieDdaSale("pneu", faurieAmount("76.38"), null)).toBeNull();
+    expect(faurieDdaSale("pneu", null, settings)).toBeNull();
   });
 });

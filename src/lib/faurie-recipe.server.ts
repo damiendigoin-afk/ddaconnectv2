@@ -3,7 +3,7 @@ import type { Database } from "@/integrations/supabase/types";
 import { authorizeFaurie } from "./faurie-access.server";
 import { readFaurieCredentials, readFaurieStatus } from "./faurie-store.server";
 import { classifyFaurieEvidence, faurieMatch, type FaurieArticleKind, type FaurieDiagnostic } from "./faurie-recipe";
-import { parseFaurieResults } from "./faurie-results";
+import { faurieDdaSale, parseFaurieResults } from "./faurie-results";
 import { faurieLoginAndSearch } from "./faurie-session.server";
 
 const DEADLINE_MS = 40_000;
@@ -50,10 +50,13 @@ export async function runFaurieRecipe(
     const ref = input.reference ?? "";
     const article = parsed.articles.find((a) => faurieMatch(ref, a.reference) === "exact") ?? parsed.articles[0] ?? null;
     if (article) {
-      article.ddaSale = null; // Base fiscale Faurie non communiquée : aucune règle de vente DDA appliquée sans supposition.
+      const { data: settings } = input.kind === "pneu"
+        ? await context.supabase.from("commercial_settings").select("margin_pct,min_margin_ht").limit(1).maybeSingle()
+        : { data: null };
+      article.ddaSale = faurieDdaSale(input.kind, article.purchase, settings ?? null);
       const outcome = faurieMatch(ref, article.reference) === "exact" ? "found" : "replacement";
       return end({ outcome, stage: "catalogue", httpStatus: s.httpStatus, article,
-        message: `${parsed.count ?? parsed.articles.length} résultat(s) Faurie. Prix de vente DDA non disponible : base HT/TTC Faurie non communiquée. Étapes : ${trail}.` });
+        message: `${parsed.count ?? parsed.articles.length} résultat(s) Faurie. ${article.ddaSale ? "Prix de vente DDA calculé avec la règle pneus existante." : "Prix de vente DDA non disponible : aucune règle de vente applicable."} Étapes : ${trail}.` });
     }
     return end({ outcome: parsed.count === 0 ? "not_found" : "unusable", stage: "catalogue", httpStatus: s.httpStatus,
       message: parsed.count === 0 ? `Aucun résultat Faurie pour ${ref}. Étapes : ${trail}.` : `Tableau de résultats non reconnu. Étapes : ${trail}.` });
