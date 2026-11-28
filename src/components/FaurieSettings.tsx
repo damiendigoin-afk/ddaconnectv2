@@ -5,6 +5,7 @@ import { LockKeyhole, Save, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { FaurieRecipe } from "@/components/FaurieRecipe";
 import { FAURIE_BLOCKER, FAURIE_PORTAL } from "@/lib/faurie";
 import { deleteFaurieSettings, getFaurieSettings, saveFaurieSettings } from "@/lib/faurie.functions";
 
@@ -45,7 +46,7 @@ export function FaurieSettings() {
           <LockKeyhole className="h-4 w-4 text-brand" /> Faurie AutoConnect — Castels
         </h2>
         <span className="text-xs font-semibold text-muted-foreground">
-          {q.isPending ? "Chargement…" : q.isError ? "Statut indisponible" : q.data.configured ? "Configuré" : "Non configuré"}
+          {q.isPending ? "Chargement…" : q.isError ? "Statut indisponible" : q.data.configured ? "Accès enregistré" : "Accès non enregistré"}
         </span>
       </div>
       <a href={FAURIE_PORTAL} target="_blank" rel="noopener noreferrer" className="block break-all text-xs text-brand underline">
@@ -92,6 +93,7 @@ export function FaurieSettings() {
               }}><Trash2 />Supprimer</Button>
             </div>
           )}
+          <FaurieRecipe key={`${q.data.siteId}:${q.data.updatedAt ?? "absent"}`} siteId={q.data.siteId} />
         </div>
       ) : null}
     </section>

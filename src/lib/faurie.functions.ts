@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { normalizeFaurieReference, validFaurieReference } from "./faurie-recipe";
 
 const siteSchema = z.object({ siteId: z.string().uuid() }).strict();
 const credentialsSchema = siteSchema.extend({
@@ -37,4 +38,23 @@ export const deleteFaurieSettings = createServerFn({ method: "POST" })
     const { removeFaurieCredentials } = await import("./faurie-store.server");
     await removeFaurieCredentials(siteId);
     return { ok: true };
+  });
+
+export const testFaurieCatalogue = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => siteSchema.parse(input))
+  .handler(async ({ data, context }) => {
+    const { runFaurieRecipe } = await import("./faurie-recipe.server");
+    return runFaurieRecipe(context, { siteId: data.siteId, action: "connection", reference: null, kind: null });
+  });
+
+export const searchFaurieReference = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => siteSchema.extend({
+    kind: z.enum(["piece", "pneu"]),
+    reference: z.string().max(120).transform(normalizeFaurieReference).refine(validFaurieReference, "Référence invalide"),
+  }).parse(input))
+  .handler(async ({ data, context }) => {
+    const { runFaurieRecipe } = await import("./faurie-recipe.server");
+    return runFaurieRecipe(context, { ...data, action: "search" });
   });

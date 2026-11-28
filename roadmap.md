@@ -1,3 +1,10 @@
+## Faurie — recette catalogue Castels (28/11/2026)
+- [x] Ajouter connexion/recherche, six témoins et diagnostics distincts sans activation fournisseur
+- [x] Valider les règles de résultat avec fixtures simulées, droits serveur et écran connecté
+- [x] Livrer bilan dans docs/FAURIE-RECETTE-2026-11-28.md, coût relevé et statut de publication
+- Accès Castels enregistré ; mode de consultation serveur autorisé encore inconnu
+- [ ] Recette catalogue réelle et comparaison des six références — attend le protocole officiel d'authentification/lecture et la confirmation portail des deux candidats
+
 ## Faurie — Paramètres API, Castels (28/11/2026)
 - [x] Ajouter saisie sécurisée, statut et suppression par garage avec contrôle administrateur serveur
 - [x] Tester permissions, isolation Castels, absence de secrets dans les réponses et page connectée ordinateur/téléphone
