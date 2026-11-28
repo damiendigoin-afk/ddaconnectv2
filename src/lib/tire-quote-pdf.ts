@@ -9,6 +9,7 @@
  * (entrée / milieu / haut) portant chacune deux cartes ÉTÉ et 4 SAISONS.
  */
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
+import { hiddenEntrySlots } from "@/lib/tire-quote-entry-visibility";
 
 import ddaRenaultLogo from "@/assets/dda-renault-logo.jpeg.asset.json";
 import { GROUP_LABEL, siteHeader, type Site } from "@/lib/sites";
@@ -274,7 +275,13 @@ export async function buildTireQuotePdf(
     { key: "quatre_saisons", label: "4 SAISONS", color: ICE, icon: "snow" },
   ];
 
+  const hiddenEntries = hiddenEntrySlots(offers);
   for (const tier of TIERS) {
+    const isHidden = (season: string) => {
+      const o = offerFor(offers, tier.key, season);
+      return tier.key === "entree" && (!o || hiddenEntries.has(o.slot));
+    };
+    if (seasons.every((s) => isHidden(s.key))) continue;
     /* Bande de gamme. */
     page.drawRectangle({ x: M, y: y - bandH, width: innerW, height: bandH, color: tier.band });
     page.drawRectangle({ x: M, y: y - bandH, width: 4, height: bandH, color: YELLOW });
@@ -282,6 +289,7 @@ export async function buildTireQuotePdf(
     y -= bandH + 6;
 
     seasons.forEach((s, i) => {
+      if (isHidden(s.key)) return;
       const x = M + i * (cardW + 12);
       const top = y;
       const bottom = y - cardH;

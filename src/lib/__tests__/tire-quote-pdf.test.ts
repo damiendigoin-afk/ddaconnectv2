@@ -62,7 +62,8 @@ function offer(slot: string, over: Partial<SevenOffer> = {}): SevenOffer {
 }
 
 const six: SevenOffer[] = [
-  offer("entree_ete"),
+  // Entrée strictement moins chère que le milieu : visible au devis client.
+  offer("entree_ete", { unitSellHt: 100, tiresHt: 200, tiresTtc: 240, totalHt: 234, totalVat: 46.8, totalTtc: 280.8 }),
   offer("entree_quatre_saisons", { available: false, unavailableReason: "Offre indisponible" }),
   offer("milieu_ete"),
   offer("milieu_quatre_saisons"),
@@ -137,11 +138,32 @@ describe("maquette PDF devis pneus", () => {
     expect(text).toContain("360,77");
   });
 
-  it("affiche Indisponible pour une offre absente", async () => {
+  it("affiche Indisponible pour une offre milieu/haut absente", async () => {
     mockLogoFetch();
-    const blob = await buildTireQuotePdf(header, six);
+    const withMissingHigh = six.map((o) => (o.slot === "haut_quatre_saisons" ? { ...o, available: false, unavailableReason: "Offre indisponible" } : o));
+    const blob = await buildTireQuotePdf(header, withMissingHigh);
     const text = await pdfText(await blob.arrayBuffer());
     expect(text).toContain("Indisponible");
+  });
+
+  it("Faurie 205/55 R16 91V : entrées indisponibles => aucune bande ni carte entrée", async () => {
+    mockLogoFetch();
+    const noEntry = six.map((o) => (o.tier === "entree" ? { ...o, available: false, unavailableReason: "Offre indisponible" } : o));
+    const text = await pdfText(await (await buildTireQuotePdf(header, noEntry)).arrayBuffer());
+    expect(text).not.toContain("ENTR");
+    expect(text).toContain("MILIEU DE GAMME");
+    expect(text).toContain("HAUT DE GAMME");
+  });
+
+  it("entrée au même prix que le milieu : masquée ; entrée moins chère : visible", async () => {
+    mockLogoFetch();
+    const equal = six.map((o) => (o.slot === "entree_ete" ? offer("entree_ete") : o));
+    const t1 = await pdfText(await (await buildTireQuotePdf(header, equal)).arrayBuffer());
+    expect(t1).not.toContain("ENTR");
+    mockLogoFetch();
+    const t2 = await pdfText(await (await buildTireQuotePdf(header, six)).arrayBuffer());
+    expect(t2).toContain("ENTR");
+    expect(t2).toContain("280,80");
   });
 });
 

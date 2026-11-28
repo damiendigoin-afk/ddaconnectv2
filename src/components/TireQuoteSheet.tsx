@@ -10,6 +10,7 @@ import { RefreshCw } from "lucide-react";
 import { TireOrderDialog } from "@/components/TireOrderDialog";
 import { canOrderOffer } from "@/lib/tire-supplier-order";
 import { offerPriceLines, UNIT_HT_LABEL } from "@/lib/tire-quote-display";
+import { hiddenEntrySlots } from "@/lib/tire-quote-entry-visibility";
 
 
 export type TireQuoteHeader = {
@@ -52,6 +53,7 @@ export function TireQuoteSheet({
   rotate?: ((slot: string) => { disabled: boolean; reason: string; onClick: () => void; onPrev?: () => void } | null) | undefined;
 }) {
   const h = siteHeader(header.site);
+  const hidden = hiddenEntrySlots(offers);
   const date = new Date(header.createdAt).toLocaleDateString("fr-FR", {
     day: "2-digit",
     month: "long",
@@ -113,7 +115,19 @@ export function TireQuoteSheet({
       </dl>
 
       <div className="space-y-2">
-        {offers.map((o) => (
+        {offers.map((o) => {
+          const hide = hidden.get(o.slot);
+          if (hide) {
+            const r = internal ? rotate?.(o.slot) ?? null : null;
+            if (!r || r.disabled) return null;
+            return (
+              <div key={o.slot} data-testid="entry-hidden-row" className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-border p-2 text-xs text-muted-foreground print:hidden">
+                <span className="min-w-0">{o.title} masquée du devis client — {hide === "unavailable" ? "indisponible" : "prix non inférieur au milieu de gamme"}</span>
+                <RotateButton r={r} />
+              </div>
+            );
+          }
+          return (
           <div
             key={o.slot}
             className="rounded-lg border border-border p-3 print:break-inside-avoid"
@@ -150,7 +164,8 @@ export function TireQuoteSheet({
             ) : null}
             {internal && o.available ? <SupplierLink offer={o} order={{ size: header.size, plate: header.plate, quoteId }} /> : null}
           </div>
-        ))}
+          );
+        })}
       </div>
 
       <p className="text-[10px] leading-snug text-muted-foreground">

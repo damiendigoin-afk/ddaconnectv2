@@ -9,6 +9,7 @@ import { MOUNT_LABEL } from "@/lib/tires";
 import { offerPriceLines } from "@/lib/tire-quote-display";
 import { GROUP_LABEL, siteHeader, type Site } from "@/lib/sites";
 import ddaRenaultLogo from "@/assets/dda-renault-logo.jpeg.asset.json";
+import { clientVisibleOffers } from "@/lib/tire-quote-entry-visibility";
 
 export type TireQuoteHeader = {
   site: Site | null;
@@ -114,7 +115,7 @@ export function TireQuoteDocument({
           </tr>
         </thead>
         <tbody>
-          {offers.map((o) => (
+          {clientVisibleOffers(offers).map((o) => (
             <tr key={o.slot} className="break-inside-avoid">
               <td className={`${cell} font-bold`}>{o.title}</td>
               <td className={cell}>
