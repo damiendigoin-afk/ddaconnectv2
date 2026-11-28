@@ -52,7 +52,7 @@ export function FaurieRecipe({ siteId }: { siteId: string }) {
           : search({ data: { siteId, kind, reference: ref ?? "" } }),
         new Promise<FaurieDiagnostic>((resolve) => { timer = setTimeout(() => resolve({ ...base,
           origin: "local", stage: "configuration", outcome: "timeout", durationMs: Date.now() - started,
-          at: new Date().toISOString(), message: "Délai d’attente DDA dépassé ; aucune réponse fournisseur confirmée." }), 15_000); }),
+          at: new Date().toISOString(), message: "Délai d’attente DDA dépassé ; aucune réponse fournisseur confirmée." }), 50_000); }),
       ]);
       if (current === generation.current) setResult(response);
     } catch {

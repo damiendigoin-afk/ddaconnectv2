@@ -31,3 +31,13 @@ export async function removeFaurieCredentials(siteId: string) {
     .delete().eq("provider", faurieProvider(siteId));
   if (error) throw new Error("Suppression des identifiants Faurie impossible.");
 }
+/** Déchiffrement serveur uniquement, pour la session Faurie ; jamais renvoyé ni journalisé. */
+export async function readFaurieCredentials(siteId: string): Promise<{ username: string; password: string } | null> {
+  const { decryptSecret } = await import("./crypto.server");
+  const { data, error } = await supabaseAdmin.from("integration_credentials")
+    .select("username_enc,password_enc").eq("provider", faurieProvider(siteId)).maybeSingle();
+  if (error) throw new Error("Lecture des accès Faurie impossible.");
+  if (!data?.username_enc || !data.password_enc) return null;
+  try { return { username: decryptSecret(data.username_enc), password: decryptSecret(data.password_enc) }; }
+  catch { throw new Error("Accès Faurie illisibles : à ré-enregistrer."); }
+}

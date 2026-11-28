@@ -54,7 +54,7 @@ export function FaurieSettings() {
       </a>
       <div className="space-y-1 text-xs text-muted-foreground">
         <p>Consultation uniquement — Lalinde hors périmètre. Aucun panier, commande ou Top Prix.</p>
-        <p>Catalogue authentifié : non testé. {FAURIE_BLOCKER}</p>
+        <p>Catalogue authentifié : à vérifier avec « Tester la connexion ». {FAURIE_BLOCKER}</p>
         <p>Une réponse publique du portail ne prouve pas l’accès au catalogue Castels.</p>
       </div>
       {q.isError ? (

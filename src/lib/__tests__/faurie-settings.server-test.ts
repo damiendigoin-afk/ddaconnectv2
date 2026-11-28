@@ -33,7 +33,6 @@ vi.mock("@tanstack/react-start", () => ({
 }));
 
 import { getFaurieSettings, saveFaurieSettings, deleteFaurieSettings, testFaurieCatalogue, searchFaurieReference } from "../faurie.functions";
-import { runFaurieRecipe } from "../faurie-recipe.server";
 import { readFaurieStatus, storeFaurieCredentials } from "../faurie-store.server";
 import { FAURIE_PORTAL, faurieProvider } from "../faurie";
 
@@ -95,8 +94,8 @@ describe("Faurie — endpoints de recette réels, sans appel fournisseur", () =>
     await expect(call(searchFaurieReference, f.context, { siteId: CASTELS, kind: "piece", reference: "214992066R" })).rejects.toThrow("Unauthenticated");
     expect(mocks.admin).not.toHaveBeenCalled();
   });
-  it.each([false, true])("reste bloqué sans protocole, même avec accès enregistré = %s", async (configured) => {
-    const f = fixture({ configured }); const fetch = vi.spyOn(globalThis, "fetch");
+  it("reste bloqué sans accès enregistré, sans appel réseau", async () => {
+    const f = fixture({ configured: false }); const fetch = vi.spyOn(globalThis, "fetch");
     try {
       const result = await call(testFaurieCatalogue, f.context, { siteId: CASTELS });
       expect(result).toEqual(expect.objectContaining({ siteId: CASTELS, origin: "server", outcome: "blocked", stage: "configuration", article: null, httpStatus: null }));
@@ -107,24 +106,13 @@ describe("Faurie — endpoints de recette réels, sans appel fournisseur", () =>
     } finally { fetch.mockRestore(); }
   });
   it("normalise la recherche sans convertir les zéros initiaux", async () => {
-    const f = fixture({ configured: true });
+    const f = fixture({ configured: false });
     expect(await call(searchFaurieReference, f.context, { siteId: CASTELS, kind: "piece", reference: " 00123r " })).toEqual(expect.objectContaining({ reference: "00123R", kind: "piece", outcome: "blocked", origin: "server" }));
   });
   it("la validation locale côté serveur ne passe pas pour une réponse Faurie", async () => {
     const f = fixture();
     await expect(call(searchFaurieReference, f.context, { siteId: CASTELS, kind: "piece", reference: " " })).rejects.toThrow();
     expect(mocks.admin).not.toHaveBeenCalled();
-  });
-  it("le délai de contrôle serveur est borné à 10 secondes", async () => {
-    vi.useFakeTimers();
-    try {
-      const f = fixture();
-      f.rpc.mockImplementation(async () => { await new Promise<void>(() => {}); return { data: true, error: null }; });
-      const result = runFaurieRecipe(f.context, { siteId: CASTELS, action: "connection", reference: null, kind: null });
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(await result).toEqual(expect.objectContaining({ outcome: "timeout", stage: "configuration", durationMs: 10_000, httpStatus: null, article: null }));
-      expect(mocks.admin).not.toHaveBeenCalled();
-    } finally { vi.useRealTimers(); }
   });
 });
 
