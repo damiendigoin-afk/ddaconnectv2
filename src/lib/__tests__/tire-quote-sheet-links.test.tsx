@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/sites", () => ({ siteHeader: () => ({ title: "DDA", lines: [] }) }));
 
 import { TireQuoteSheet, type TireQuoteHeader } from "@/components/TireQuoteSheet";
+import { TireQuoteDocument } from "@/components/TireQuoteDocument";
 import { DISTRICASH_PORTAL_URL, type SevenOffer } from "@/lib/tires";
 
 const HEADER: TireQuoteHeader = {
@@ -92,5 +93,29 @@ describe("lien Districash dans la fiche devis", () => {
     expect(screen.queryByRole("link")).toBeNull();
     expect(document.body.textContent).not.toContain(REF);
     expect(document.body.textContent).not.toContain("districash");
+  });
+});
+
+describe("référence Renault de l'offre client courante", () => {
+  it("Top Prix/historique : utilise la référence Faurie enregistrée puis celle de l'alternative affichée", () => {
+    const saved: SevenOffer = JSON.parse(JSON.stringify(offer({ supplier: "faurie", supplierRef: "7711700302", model: "EAGLE F1 ASYMMETRIC 6 XL" })));
+    const view = render(<TireQuoteSheet header={HEADER} offers={[saved]} internal />);
+    expect(document.body.textContent).toContain("7711700302");
+    view.rerender(<TireQuoteSheet header={HEADER} offers={[{ ...saved, supplierRef: "7711644402", model: "VECTOR 4SEASONS GEN-2 XL" }]} internal />);
+    expect(document.body.textContent).toContain("7711644402");
+    expect(document.body.textContent).not.toContain("7711700302");
+    view.unmount();
+    render(<TireQuoteDocument header={HEADER} offers={[saved]} />);
+    expect(document.body.textContent).toContain("7711700302");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("omet les références non Faurie et les références absentes des anciens devis", () => {
+    render(<TireQuoteDocument header={HEADER} offers={[
+      offer({ supplierRef: "OTHER-REF" }),
+      offer({ slot: "haut_ete", tier: "haut", season: "ete", supplier: "faurie", supplierRef: null }),
+    ]} />);
+    expect(document.body.textContent).not.toContain("OTHER-REF");
+    expect(document.body.textContent).not.toContain("Réf. Renault");
   });
 });

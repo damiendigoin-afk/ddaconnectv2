@@ -8,6 +8,7 @@ import { PDFDocument } from "pdf-lib";
 import ddaRenaultLogo from "@/assets/dda-renault-logo.jpeg.asset.json";
 import { buildTireQuotePdf, type TireQuotePdfHeader } from "@/lib/tire-quote-pdf";
 import type { SevenOffer } from "@/lib/tires";
+import { mkdirSync, writeFileSync } from "node:fs";
 
 const header: TireQuotePdfHeader = {
   site: null,
@@ -91,10 +92,15 @@ async function pdfText(bytes: ArrayBuffer): Promise<string> {
   vi.unstubAllGlobals();
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes) }).promise;
-  const page = await doc.getPage(1);
-  const content = await page.getTextContent();
+  const texts: string[] = [];
+  for (let n = 1; n <= doc.numPages; n++) {
+    const page = await doc.getPage(n);
+    const content = await page.getTextContent();
+    texts.push(content.items.map((i) => ("str" in i ? i.str : "")).join(" "));
+  }
+  await doc.destroy();
   vi.stubGlobal("fetch", realFetch);
-  return content.items.map((i) => ("str" in i ? i.str : "")).join(" ");
+  return texts.join(" ");
 }
 
 describe("maquette PDF devis pneus", () => {
@@ -109,14 +115,15 @@ describe("maquette PDF devis pneus", () => {
     expect(Math.round(height)).toBe(842);
   });
 
-  it("reste sur une seule page A4 avec la 7e offre marque demandée", async () => {
+  it("pagine avec la 7e offre marque demandée et conserve son texte", async () => {
     mockLogoFetch();
     const blob = await buildTireQuotePdf(
       { ...header, requestedBrand: "Michelin" },
       [seventh, ...six],
     );
     const doc = await PDFDocument.load(await blob.arrayBuffer());
-    expect(doc.getPageCount()).toBe(1);
+    expect(doc.getPageCount()).toBe(2);
+    expect(await pdfText(await blob.arrayBuffer())).toContain("MARQUE DEMAND");
   });
 
   it("utilise le logo existant du projet", async () => {
@@ -164,6 +171,61 @@ describe("maquette PDF devis pneus", () => {
     const t2 = await pdfText(await (await buildTireQuotePdf(header, six)).arrayBuffer());
     expect(t2).toContain("ENTR");
     expect(t2).toContain("280,80");
+  });
+});
+
+describe("désignation complète et référence Faurie sur les snapshots client", () => {
+  const model = "225/45 R19 96W C A A 69 EAGLE F1 ASYMMETRIC 6 XL";
+  const faurie = offer("haut_ete", { brand: "Goodyear", model, supplier: "faurie", supplierRef: "7711700302" });
+
+  it("conserve le témoin complet et sa référence exacte, y compris un snapshot Top Prix archivé", async () => {
+    mockLogoFetch();
+    const saved: SevenOffer[] = JSON.parse(JSON.stringify([...six.filter((o) => o.slot !== "haut_ete"), faurie]));
+    const blob = await buildTireQuotePdf(header, saved);
+    const text = await pdfText(await blob.arrayBuffer());
+    expect(text.replace(/\s+/g, " ")).toContain(model);
+    expect(text).toContain("Réf. Renault : 7711700302");
+    expect(text).not.toContain("Ouvrir Faurie");
+    if (process.env["TIRE_QUOTE_CAPTURE"] === "1") {
+      mkdirSync("/tmp/browser/tire-labels", { recursive: true });
+      writeFileSync("/tmp/browser/tire-labels/witness.pdf", new Uint8Array(await blob.arrayBuffer()));
+      writeFileSync("/tmp/browser/tire-labels/fixture.json", JSON.stringify({ header, offers: saved }));
+    }
+  });
+
+  it("après rotation la référence suit l'offre courante, pas la précédente", async () => {
+    mockLogoFetch();
+    const text = await pdfText(await (await buildTireQuotePdf(header, [{ ...faurie, model: "VECTOR 4SEASONS GEN-2 XL", supplierRef: "7711644402" }])).arrayBuffer());
+    expect(text).toContain("7711644402");
+    expect(text).not.toContain("7711700302");
+  });
+
+  it("ne publie pas de référence pour un autre fournisseur ou une ancienne offre sans référence", async () => {
+    mockLogoFetch();
+    const text = await pdfText(await (await buildTireQuotePdf(header, [
+      { ...faurie, supplier: "centralepneus", supplierRef: "OTHER-REF" },
+      { ...faurie, slot: "haut_quatre_saisons", season: "quatre_saisons", supplierRef: null },
+    ])).arrayBuffer());
+    expect(text).not.toContain("Réf. Renault");
+    expect(text).not.toContain("OTHER-REF");
+  });
+
+  it("pagine une désignation très longue sans perdre la fin ni la référence, y compris l'offre marque demandée", async () => {
+    mockLogoFetch();
+    const longModel = `${"EAGLE F1 ASYMMETRIC 6 XL ".repeat(180)}FIN-MODELE-XL`;
+    const blob = await buildTireQuotePdf(header, [
+      { ...faurie, model: longModel },
+      { ...seventh, supplier: "faurie", supplierRef: "00012345", model: longModel },
+    ]);
+    expect((await PDFDocument.load(await blob.arrayBuffer())).getPageCount()).toBeGreaterThan(2);
+    const text = (await pdfText(await blob.arrayBuffer())).replace(/\s+/g, " ");
+    expect(text.match(/ASYMMETRIC/g)?.length).toBe(360);
+    expect(text.match(/\bXL\b/g)?.length).toBe(362); // 360 suffixes + the two FIN-MODELE-XL sentinels
+    expect(text.match(/FIN-MODELE-XL/g)?.length).toBe(2);
+    expect(text).toContain("Réf. Renault : 00012345");
+    if (process.env["TIRE_QUOTE_CAPTURE"] === "1") {
+      writeFileSync("/tmp/browser/tire-labels/pagination.pdf", new Uint8Array(await blob.arrayBuffer()));
+    }
   });
 });
 

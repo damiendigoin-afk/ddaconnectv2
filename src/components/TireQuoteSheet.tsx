@@ -131,7 +131,7 @@ export function TireQuoteSheet({
           return (
           <div
             key={o.slot}
-            className="rounded-lg border border-border p-3 print:break-inside-avoid"
+            className="min-w-0 rounded-lg border border-border p-3 print:break-inside-avoid"
           >
             <div className="flex items-baseline justify-between gap-2">
               <div className="text-sm font-extrabold uppercase">{o.title}</div>
@@ -141,7 +141,7 @@ export function TireQuoteSheet({
               </div>
             </div>
             {o.available ? (
-              <div className="text-xs text-muted-foreground">
+              <div className="whitespace-normal wrap-anywhere text-xs text-muted-foreground">
                 {[o.brand, o.model, o.size, [o.loadIndex, o.speedIndex].filter(Boolean).join("")]
                   .filter(Boolean)
                   .join(" · ")}
@@ -149,6 +149,9 @@ export function TireQuoteSheet({
             ) : (
               <div className="text-xs text-muted-foreground">{o.unavailableReason}</div>
             )}
+            {isFaurieOffer(o) && faurieOfferRef(o) ? (
+              <div className="whitespace-normal wrap-anywhere text-xs text-muted-foreground">Réf. Renault : {faurieOfferRef(o)}</div>
+            ) : null}
             {o.available ? (
               <div className="mt-1 space-y-0.5 text-xs">
                 <div className="font-bold text-foreground" data-testid="unit-ht">

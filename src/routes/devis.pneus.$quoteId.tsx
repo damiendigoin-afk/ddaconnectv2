@@ -1,5 +1,5 @@
 /** Réouverture et réimpression d'un devis pneus archivé. */
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Outlet, useRouterState } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2, Printer } from "lucide-react";
 import { useState } from "react";
@@ -24,8 +24,13 @@ export const Route = createFileRoute("/devis/pneus/$quoteId")({
       { name: "twitter:card", content: "summary" },
     ],
   }),
-  component: QuoteDetail,
+  component: QuoteDetailRoute,
 });
+
+function QuoteDetailRoute() {
+  const isDocument = useRouterState({ select: (state) => state.location.pathname.endsWith("/pdf") });
+  return isDocument ? <Outlet /> : <QuoteDetail />;
+}
 
 function QuoteDetail() {
   const { quoteId } = Route.useParams();

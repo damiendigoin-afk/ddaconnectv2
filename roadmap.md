@@ -243,6 +243,11 @@ Reste à faire :
 - [x] IXELLIO catalogue: instrumentation diagnostic sécurisée + statut structure_non_reconnue
 - [x] IXELLIO diag: marqueur statique v3
 
+## Devis pneus — désignations complètes et référence Renault
+- [x] Désignations sans coupe, hauteurs PDF dynamiques et pagination ; référence Faurie partagée sur écran/impression/PDF
+- [x] 29 tests ciblés ; contrôle navigateur connecté de l’historique et du bouton PDF avec données fictives interceptées, impression et pagination (7 pages de stress) ; compilation automatique OK, sans écriture réelle ni publication
+- Limite : aucun devis réel modifié ; références absentes des anciennes offres omises, aucune désignation déjà perdue dans les données n’est reconstituée.
+
 ## Notes de frais — lecture et validation renforcées (14/11)
 - [x] Photos et PDF scannés en vision d'abord ; PDF texte en règles d'abord, sans toucher aux autres documents
 - [x] Prompt ticket français spécialisé et validateur déterministe post-fusion

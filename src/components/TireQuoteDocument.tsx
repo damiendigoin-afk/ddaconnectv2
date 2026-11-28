@@ -10,6 +10,7 @@ import { offerPriceLines } from "@/lib/tire-quote-display";
 import { GROUP_LABEL, siteHeader, type Site } from "@/lib/sites";
 import ddaRenaultLogo from "@/assets/dda-renault-logo.jpeg.asset.json";
 import { clientVisibleOffers } from "@/lib/tire-quote-entry-visibility";
+import { faurieOfferRef, isFaurieOffer } from "@/lib/faurie-portal-link";
 
 export type TireQuoteHeader = {
   site: Site | null;
@@ -47,7 +48,7 @@ export function TireQuoteDocument({
   const dimension = `${header.size}${
     header.loadIndex || header.speedIndex ? ` ${header.loadIndex ?? ""}${header.speedIndex ?? ""}` : ""
   }`;
-  const cell = "border border-neutral-300 px-2 py-[3px] align-top";
+  const cell = "whitespace-normal wrap-anywhere border border-neutral-300 px-2 py-[3px] align-top";
 
   return (
     <div className="mx-auto max-w-[210mm] bg-white p-8 text-[10pt] text-black print:p-0">
@@ -103,25 +104,32 @@ export function TireQuoteDocument({
         </tbody>
       </table>
 
-      <table className="mt-3 w-full border-collapse text-[9pt]">
+      <table className="mt-3 w-full table-fixed border-collapse text-[9pt]">
+        <colgroup>
+          <col className="w-[15%]" /><col className="w-[29%]" /><col className="w-[14%]" />
+          <col className="w-[15%]" /><col className="w-[13%]" /><col className="w-[14%]" />
+        </colgroup>
         <thead>
           <tr className="bg-neutral-100">
             <th className={`${cell} text-left uppercase`}>Proposition</th>
             <th className={`${cell} text-left uppercase`}>Marque / modèle</th>
             <th className={`${cell} text-left uppercase`}>Dimension</th>
-            <th className={`${cell} w-28 text-right uppercase`}>PU vente HT / pneu</th>
-            <th className={`${cell} w-24 text-right uppercase`}>Montage TTC</th>
-            <th className={`${cell} w-24 text-right uppercase`}>Total TTC</th>
+            <th className={`${cell} text-right uppercase`}>PU vente HT / pneu</th>
+            <th className={`${cell} text-right uppercase`}>Montage TTC</th>
+            <th className={`${cell} text-right uppercase`}>Total TTC</th>
           </tr>
         </thead>
         <tbody>
           {clientVisibleOffers(offers).map((o) => (
             <tr key={o.slot} className="break-inside-avoid">
               <td className={`${cell} font-bold`}>{o.title}</td>
-              <td className={cell}>
+              <td className={`${cell} whitespace-normal wrap-anywhere`}>
                 {o.available
                   ? [o.brand, o.model].filter(Boolean).join(" ")
                   : o.unavailableReason || "Non disponible"}
+                {isFaurieOffer(o) && faurieOfferRef(o) ? (
+                  <div className="mt-1">Réf. Renault : {faurieOfferRef(o)}</div>
+                ) : null}
               </td>
               <td className={cell}>
                 {o.available

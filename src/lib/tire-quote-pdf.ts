@@ -9,6 +9,7 @@
  * (entrée / milieu / haut) portant chacune deux cartes ÉTÉ et 4 SAISONS.
  */
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
+import { faurieOfferRef, isFaurieOffer } from "@/lib/faurie-portal-link";
 import { hiddenEntrySlots } from "@/lib/tire-quote-entry-visibility";
 
 import ddaRenaultLogo from "@/assets/dda-renault-logo.jpeg.asset.json";
@@ -64,6 +65,31 @@ function clip(font: PDFFont, text: string, size: number, max: number): string {
   if (font.widthOfTextAtSize(out, size) <= max) return out;
   while (out.length > 1 && font.widthOfTextAtSize(`${out}...`, size) > max) out = out.slice(0, -1);
   return `${out}...`;
+}
+
+/** Wrap without ellipsis, including an unusually long unbroken model token. */
+function wrap(font: PDFFont, text: string, size: number, width: number): string[] {
+  const lines: string[] = [];
+  for (const paragraph of safe(text).split("\n")) {
+    let line = "";
+    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+      if (line && font.widthOfTextAtSize(`${line} ${word}`, size) <= width) {
+        line += ` ${word}`;
+        continue;
+      }
+      if (line) lines.push(line);
+      line = "";
+      for (const char of word) {
+        if (line && font.widthOfTextAtSize(line + char, size) > width) {
+          lines.push(line);
+          line = "";
+        }
+        line += char;
+      }
+    }
+    lines.push(line);
+  }
+  return lines;
 }
 
 function draw(
@@ -165,7 +191,7 @@ function offerFor(offers: SevenOffer[], tier: string, season: string): SevenOffe
   );
 }
 
-/** Document client A4, conçu pour tenir sur une seule page avec 6 ou 7 offres. */
+/** Document client A4 : hauteur mesurée et pages supplémentaires selon les désignations. */
 export async function buildTireQuotePdf(
   header: TireQuotePdfHeader,
   offers: SevenOffer[],
@@ -174,7 +200,7 @@ export async function buildTireQuotePdf(
 ): Promise<Blob> {
   const pdf = await PDFDocument.create();
   pdf.setTitle(`Devis pneumatiques ${header.size}`);
-  const page = pdf.addPage([A4.w, A4.h]);
+  let page = pdf.addPage([A4.w, A4.h]);
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
 
@@ -267,157 +293,100 @@ export async function buildTireQuotePdf(
 
   /* ------------------------- Cartes par gamme ---------------------------- */
   const cardW = (innerW - 12) / 2;
-  const cardH = 96;
   const bandH = 17;
-
-  const seasons: { key: string; label: string; color: Rgb; icon: "sun" | "snow" }[] = [
-    { key: "ete", label: "ÉTÉ", color: SUN, icon: "sun" },
-    { key: "quatre_saisons", label: "4 SAISONS", color: ICE, icon: "snow" },
+  const lineH = 12;
+  const bottomLimit = 70; // reserve footer + breathing room on every page
+  const continuationTop = A4.h - 66;
+  const quotePages: PDFPage[] = [page];
+  const nextPage = () => {
+    page = pdf.addPage([A4.w, A4.h]);
+    quotePages.push(page);
+    draw(page, "DEVIS PNEUMATIQUES - SUITE", M, A4.h - 38, { font: bold, size: 12 });
+    drawRight(page, dimension, rightX, A4.h - 38, { font: regular, size: 9 });
+    y = continuationTop;
+  };
+  type ContentLine = { text: string; font: PDFFont; size: number; color: Rgb };
+  const contentFor = (o: SevenOffer | null, width: number): ContentLine[] => {
+    const lines: ContentLine[] = [];
+    const add = (text: string, font: PDFFont, size: number, color: Rgb) => {
+      lines.push(...wrap(font, text, size, width - 24).map((text) => ({ text, font, size, color })));
+    };
+    add(o?.available ? [o.brand, o.model].filter(Boolean).join(" ") || "—" : o?.brand || "—", bold, 11, o?.available ? INK : GREY);
+    if (o && isFaurieOffer(o)) {
+      const ref = faurieOfferRef(o);
+      if (ref) add(`Réf. Renault : ${ref}`, regular, 8, GREY);
+    }
+    add(o?.available
+      ? [o.size, [o.loadIndex, o.speedIndex].filter(Boolean).join("")].filter(Boolean).join(" ")
+      : o?.unavailableReason || "Non disponible", regular, 8, GREY);
+    return lines;
+  };
+  const drawCard = (o: SevenOffer | null, lines: ContentLine[], x: number, width: number, height: number,
+    label: string, color: Rgb, icon: "sun" | "snow" | null, final: boolean) => {
+    const top = y;
+    const bottom = top - height;
+    page.drawRectangle({ x, y: bottom, width, height, color: PAPER, borderColor: LIGHT, borderWidth: 0.8 });
+    page.drawRectangle({ x, y: bottom, width: 3, height, color });
+    if (icon === "sun") drawSun(page, x + 20, top - 15, 4, color);
+    if (icon === "snow") drawSnowflake(page, x + 20, top - 15, 5, color);
+    draw(page, label, x + (icon ? 30 : 12), top - 18, { font: bold, size: 8.5, color });
+    lines.forEach((line, index) => draw(page, line.text, x + 12, top - 36 - index * lineH, line));
+    if (!final) return;
+    if (o?.available) {
+      const pl = offerPriceLines(o);
+      draw(page, `${UNIT_HT_LABEL} : ${euro(pl.unitSellHt)}`, x + 12, bottom + 44, { font: bold, size: 8.5 });
+      draw(page, `Montage (main-d'oeuvre) : ${pl.mountTtc == null ? "non paramétré" : `${euro(pl.mountTtc)} TTC`}`,
+        x + 12, bottom + 33, { font: regular, size: 7.5, color: GREY });
+      draw(page, `Total TTC ${header.quantity} pneu${header.quantity > 1 ? "s" : ""}`, x + 12, bottom + 20, { font: regular, size: 7.5, color: GREY });
+      draw(page, "+ montage", x + 12, bottom + 10, { font: regular, size: 7.5, color: GREY });
+      drawRight(page, euro(o.totalTtc), x + width - 12, bottom + 10, { font: bold, size: 15 });
+    } else {
+      drawRight(page, "Indisponible", x + width - 12, bottom + 12, { font: bold, size: 10, color: GREY });
+    }
+  };
+  const drawRow = (label: string, band: Rgb, cells: {
+    offer: SevenOffer | null; x: number; width: number; label: string; color: Rgb; icon: "sun" | "snow" | null;
+  }[]) => {
+    const remaining = cells.map((cell) => ({ ...cell, lines: contentFor(cell.offer, cell.width) }));
+    let continuation = false;
+    while (remaining.some((cell) => cell.lines.length)) {
+      const fullH = Math.max(96, 36 + Math.max(...remaining.map((c) => c.lines.length)) * lineH + 55);
+      if (y - bandH - 6 - fullH < bottomLimit && y !== continuationTop) nextPage();
+      const capacity = Math.max(1, Math.floor((y - bottomLimit - bandH - 6 - 36 - 55) / lineH));
+      const count = Math.min(capacity, Math.max(...remaining.map((c) => c.lines.length)));
+      const rowH = Math.max(96, 36 + count * lineH + 55);
+      page.drawRectangle({ x: M, y: y - bandH, width: innerW, height: bandH, color: band });
+      page.drawRectangle({ x: M, y: y - bandH, width: 4, height: bandH, color: YELLOW });
+      draw(page, `${label}${continuation ? " - SUITE" : ""}`, M + 12, y - bandH + 4.5, { font: bold, size: 8, color: PAPER });
+      y -= bandH + 6;
+      for (const cell of remaining) {
+        if (!cell.lines.length) continue;
+        const part = cell.lines.splice(0, count);
+        drawCard(cell.offer, part, cell.x, cell.width, rowH, cell.label, cell.color, cell.icon, cell.lines.length === 0);
+      }
+      y -= rowH + 16;
+      if (remaining.some((cell) => cell.lines.length)) { nextPage(); continuation = true; }
+    }
+  };
+  const seasons = [
+    { key: "ete", label: "ÉTÉ", color: SUN, icon: "sun" as const },
+    { key: "quatre_saisons", label: "4 SAISONS", color: ICE, icon: "snow" as const },
   ];
-
   const hiddenEntries = hiddenEntrySlots(offers);
   for (const tier of TIERS) {
-    const isHidden = (season: string) => {
-      const o = offerFor(offers, tier.key, season);
-      return tier.key === "entree" && (!o || hiddenEntries.has(o.slot));
-    };
-    if (seasons.every((s) => isHidden(s.key))) continue;
-    /* Bande de gamme. */
-    page.drawRectangle({ x: M, y: y - bandH, width: innerW, height: bandH, color: tier.band });
-    page.drawRectangle({ x: M, y: y - bandH, width: 4, height: bandH, color: YELLOW });
-    draw(page, tier.label, M + 12, y - bandH + 4.5, { font: bold, size: 8, color: PAPER });
-    y -= bandH + 6;
-
-    seasons.forEach((s, i) => {
-      if (isHidden(s.key)) return;
-      const x = M + i * (cardW + 12);
-      const top = y;
-      const bottom = y - cardH;
-      page.drawRectangle({
-        x,
-        y: bottom,
-        width: cardW,
-        height: cardH,
-        color: PAPER,
-        borderColor: LIGHT,
-        borderWidth: 0.8,
-      });
-      page.drawRectangle({ x, y: bottom, width: 3, height: cardH, color: s.color });
-
-      if (s.icon === "sun") drawSun(page, x + 20, top - 15, 4, s.color);
-      else drawSnowflake(page, x + 20, top - 15, 5, s.color);
-      draw(page, s.label, x + 30, top - 18, { font: bold, size: 8.5, color: s.color });
-
-      const o = offerFor(offers, tier.key, s.key);
-      const available = Boolean(o?.available);
-      const brandLine = available
-        ? [o?.brand, o?.model].filter(Boolean).join(" ") || "—"
-        : o?.brand || "—";
-      draw(page, brandLine, x + 12, top - 36, {
-        font: bold,
-        size: 11,
-        color: available ? INK : GREY,
-        maxWidth: cardW - 24,
-      });
-
-      const dim = available
-        ? [o?.size, [o?.loadIndex, o?.speedIndex].filter(Boolean).join("")].filter(Boolean).join(" ")
-        : o?.unavailableReason || "Non disponible";
-      draw(page, dim, x + 12, top - 48, {
-        font: regular,
-        size: 8,
-        color: GREY,
-        maxWidth: cardW - 24,
-      });
-
-      if (available && o) {
-        const pl = offerPriceLines(o);
-        draw(page, `${UNIT_HT_LABEL} : ${euro(pl.unitSellHt)}`, x + 12, top - 62, {
-          font: bold,
-          size: 8.5,
-          maxWidth: cardW - 24,
-        });
-        draw(
-          page,
-          `Montage (main-d'oeuvre) : ${pl.mountTtc == null ? "non paramétré" : `${euro(pl.mountTtc)} TTC`}`,
-          x + 12,
-          top - 73,
-          { font: regular, size: 7.5, color: GREY, maxWidth: cardW - 24 },
-        );
-        drawRight(page, euro(o?.totalTtc), x + cardW - 12, bottom + 10, {
-          font: bold,
-          size: 15,
-        });
-        draw(
-          page,
-          `Total TTC ${header.quantity} pneu${header.quantity > 1 ? "s" : ""} + montage`,
-          x + 12,
-          bottom + 10,
-          { font: regular, size: 7.5, color: GREY, maxWidth: cardW - 90 },
-        );
-      } else {
-        drawRight(page, "Indisponible", x + cardW - 12, bottom + 12, {
-          font: bold,
-          size: 10,
-          color: GREY,
-        });
-      }
+    const cells = seasons.flatMap((season, i) => {
+      const o = offerFor(offers, tier.key, season.key);
+      if (tier.key === "entree" && (!o || hiddenEntries.has(o.slot))) return [];
+      return [{ offer: o, x: M + i * (cardW + 12), width: cardW, label: season.label, color: season.color, icon: season.icon }];
     });
-
-    y -= cardH + 16;
+    if (cells.length) drawRow(tier.label, tier.band, cells);
   }
-
-  /* --------------------- 7e offre : marque demandée ---------------------- */
   const extra = offers.find((o) => o.kind === "identique");
-  if (extra) {
-    const barH = 40;
-    page.drawRectangle({
-      x: M,
-      y: y - barH,
-      width: innerW,
-      height: barH,
-      color: rgb(1, 0.97, 0.85),
-      borderColor: YELLOW,
-      borderWidth: 1,
-    });
-    draw(page, safe(extra.title || "MARQUE DEMANDÉE").toUpperCase(), M + 12, y - 13, {
-      font: bold,
-      size: 7,
-      color: rgb(0.5, 0.4, 0),
-      maxWidth: innerW - 140,
-    });
-    const label = extra.available
-      ? [
-          [extra.brand, extra.model].filter(Boolean).join(" "),
-          [extra.size, [extra.loadIndex, extra.speedIndex].filter(Boolean).join("")]
-            .filter(Boolean)
-            .join(" "),
-        ]
-          .filter(Boolean)
-          .join(" - ")
-      : extra.unavailableReason || "Non disponible";
-    draw(page, label, M + 12, y - 26, {
-      font: bold,
-      size: 10,
-      color: extra.available ? INK : GREY,
-      maxWidth: innerW - 140,
-    });
-    if (extra.available) {
-      drawRight(page, euro(extra.totalTtc), rightX - 12, y - 24, { font: bold, size: 14 });
-      draw(page, `${UNIT_HT_LABEL} : ${euro(offerPriceLines(extra).unitSellHt)}`, M + 12, y - 36, {
-        font: bold,
-        size: 7.5,
-        maxWidth: innerW - 140,
-      });
-    } else {
-      drawRight(page, "Indisponible", rightX - 12, y - 22, { font: bold, size: 10, color: GREY });
-    }
-    y -= barH + 10;
-  }
+  if (extra) drawRow("MARQUE DEMANDÉE", BLACK, [{ offer: extra, x: M, width: innerW,
+    label: extra.title || "MARQUE DEMANDÉE", color: GREY, icon: null }]);
 
   /* ------------------------------- Mentions ------------------------------ */
-  // Les mentions restent ancrées bas de page : le document garde la même
-  // silhouette avec 6 ou 7 offres, toujours sur une seule feuille A4.
+  if (y < 100) nextPage();
   y = Math.min(y, 108);
   page.drawLine({ start: { x: M, y: y - 2 }, end: { x: rightX, y: y - 2 }, thickness: 1, color: BLACK });
   y -= 16;
@@ -439,10 +408,13 @@ export async function buildTireQuotePdf(
   });
 
   /* ------------------------------- Pied ---------------------------------- */
-  page.drawRectangle({ x: 0, y: 0, width: A4.w, height: 26, color: BLACK });
-  page.drawRectangle({ x: 0, y: 26, width: A4.w, height: 3, color: YELLOW });
   const foot = [garage, ...h.lines].join(" - ");
-  draw(page, foot, M, 10, { font: regular, size: 7, color: rgb(0.8, 0.8, 0.8), maxWidth: innerW });
+  quotePages.forEach((quotePage, index) => {
+    quotePage.drawRectangle({ x: 0, y: 0, width: A4.w, height: 26, color: BLACK });
+    quotePage.drawRectangle({ x: 0, y: 26, width: A4.w, height: 3, color: YELLOW });
+    draw(quotePage, foot, M, 10, { font: regular, size: 7, color: rgb(0.8, 0.8, 0.8), maxWidth: innerW - 65 });
+    drawRight(quotePage, `${index + 1} / ${quotePages.length}`, rightX, 10, { font: regular, size: 7, color: PAPER });
+  });
 
   const usable = photos.filter((p) => p.dataUrl.startsWith("data:image/jpeg")).slice(0, 4);
   if (usable.length) {
