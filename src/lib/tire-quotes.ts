@@ -13,10 +13,12 @@ import type { DistricashRow } from "./districash";
 import { districashOffersOf, runTopPrice } from "./tire-top-price-core";
 import { fetchDistricashQuoteRows } from "./districash-quote.functions";
 import { fetchFaurieTyreRows } from "./faurie.functions";
+import { FAURIE_SITE_CODE } from "./faurie";
 import { faurieTyreOffers, type FaurieTyreRes } from "./faurie-tyres";
-import type { QuoteTireSupplierKey } from "./tires";
 import {
   buildSevenOffers,
+  quoteSupplierKey,
+  type QuoteTireSupplierKey,
   pickTopPriceOffers,
   type TireSeason,
   quoteBrandsOf,
@@ -156,12 +158,61 @@ type SupplierFetchArgs = {
   requestedBrand: string | null;
   quantity: number;
   engine: TireEngineData;
-  supplier: QuoteSupplierMode;
+  supplier: DirectQuoteSupplierMode;
   siteId?: string | null;
 };
 
-/** Mode fournisseur du devis interne : fournisseurs habituels + Faurie (Castels uniquement, contrôlé côté serveur). */
-export type QuoteSupplierMode = QuoteTireSupplierKey | "faurie";
+/** Mode fournisseur du chiffrage interne, également persisté comme défaut par site. */
+export type QuoteSupplierMode = QuoteTireSupplierKey | "faurie" | "top_price";
+export type DirectQuoteSupplierMode = Exclude<QuoteSupplierMode, "top_price">;
+
+export function parseQuoteSupplierMode(value: string | null | undefined): QuoteSupplierMode {
+  if (value === "faurie" || value === "top_price") return value;
+  return quoteSupplierKey(value);
+}
+
+/** Aucun repli intersite : une ancienne valeur Faurie hors Castels retombe sur le comportement historique. */
+export function siteQuoteSupplierMode(value: string | null | undefined, siteCode: string | null | undefined): QuoteSupplierMode {
+  const mode = parseQuoteSupplierMode(value);
+  return mode === "faurie" && siteCode !== FAURIE_SITE_CODE ? "centralepneus" : mode;
+}
+
+export async function fetchSiteQuoteSupplier(siteId: string, siteCode: string | null | undefined): Promise<QuoteSupplierMode> {
+  const { data, error } = await supabase
+    .from("tire_supplier_site_settings")
+    .select("default_supplier")
+    .eq("site_id", siteId)
+    .maybeSingle();
+  if (error) throw error;
+  return siteQuoteSupplierMode(data?.default_supplier, siteCode);
+}
+
+export async function saveSiteQuoteSupplier(args: { siteId: string; siteCode: string | null; supplier: QuoteSupplierMode }): Promise<void> {
+  if (args.supplier === "faurie" && args.siteCode !== FAURIE_SITE_CODE) {
+    throw new Error("Faurie est réservé à Castels.");
+  }
+  const { error } = await supabase.from("tire_supplier_site_settings").upsert(
+    { site_id: args.siteId, default_supplier: args.supplier, updated_at: new Date().toISOString() },
+    { onConflict: "site_id" },
+  );
+  if (error) throw error;
+}
+
+/** Site et défaut d'un tour, sans jamais emprunter le compte d'un autre site. */
+export async function fetchInspectionQuoteSupplier(inspectionId: string): Promise<{
+  siteId: string | null;
+  siteCode: string | null;
+  supplier: QuoteSupplierMode;
+}> {
+  const inspection = await supabase.from("vehicle_inspections").select("site_id").eq("id", inspectionId).maybeSingle();
+  if (inspection.error) throw inspection.error;
+  const siteId = inspection.data?.site_id ?? null;
+  if (!siteId) return { siteId: null, siteCode: null, supplier: "centralepneus" };
+  const site = await supabase.from("sites").select("code").eq("id", siteId).maybeSingle();
+  if (site.error) throw site.error;
+  const siteCode = site.data?.code ?? null;
+  return { siteId, siteCode, supplier: await fetchSiteQuoteSupplier(siteId, siteCode) };
+}
 
 const faurieDims = (size: string) => /^(\d{3})\/(\d{2})R(\d{2})$/.exec(normalizeTireSize(size));
 
@@ -226,6 +277,8 @@ export async function quoteTopPriceTires(args: {
   siteId?: string | null;
   /** Castels : Faurie candidat supplémentaire (contrôle serveur du site). */
   withFaurie?: boolean;
+  /** Monte connue du tour automatique ; absente sur une saisie manuelle. */
+  mountedSeason?: TireSeason | null;
 }): Promise<ManualQuoteResult> {
   const m = /^(\d{3})\/(\d{2})R(\d{2})$/.exec(normalizeTireSize(args.size));
   const siteId = args.siteId ?? null;
@@ -265,9 +318,11 @@ export async function quoteManualTires(args: {
   quantity: number;
   engine: TireEngineData;
   /** Fournisseur choisi (défaut : comportement historique CentralePneus + catalogue). */
-  supplier?: QuoteSupplierMode;
-  /** Site du devis : identifiants Districash propres au site. */
+  supplier?: DirectQuoteSupplierMode;
+  /** Site du devis : identifiants Districash/Faurie propres au site. */
   siteId?: string | null;
+  /** Monte connue du tour automatique ; absente sur une saisie manuelle. */
+  mountedSeason?: TireSeason | null;
 }): Promise<ManualQuoteResult> {
   const { engine } = args;
   const supplier = args.supplier ?? "centralepneus";
@@ -283,7 +338,7 @@ export async function quoteManualTires(args: {
       brand: args.requestedBrand,
       model: null,
       size: args.size,
-      season: null,
+      season: args.mountedSeason ?? null,
     },
     required: { size: args.size, load: args.load, speed: args.speed },
   });
@@ -305,6 +360,29 @@ export async function quoteManualTires(args: {
     pool: consulted,
     required: { size: args.size, load: args.load, speed: args.speed },
   };
+}
+
+/** Point d'entrée commun du devis manuel et du chiffrage automatique interne. */
+export async function quoteTiresWithSupplier(args: {
+  size: string;
+  load: string | null;
+  speed: string | null;
+  requestedBrand: string | null;
+  quantity: number;
+  engine: TireEngineData;
+  supplier: QuoteSupplierMode;
+  siteId?: string | null;
+  siteCode?: string | null;
+  mountedSeason?: TireSeason | null;
+}): Promise<ManualQuoteResult> {
+  if (args.supplier === "faurie" && args.siteCode !== FAURIE_SITE_CODE) {
+    throw new Error("Faurie est réservé à Castels.");
+  }
+  if (args.supplier === "top_price") {
+    return quoteTopPriceTires({ ...args, withFaurie: args.siteCode === FAURIE_SITE_CODE });
+  }
+  const { supplier, ...directArgs } = args;
+  return quoteManualTires({ ...directArgs, supplier });
 }
 
 /** Offres à afficher / imprimer : 6 gammes, plus la marque demandée si présente. */

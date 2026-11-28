@@ -1,3 +1,9 @@
+## Fournisseur pneus par défaut par site (28/11/2026)
+- [x] Ajouter Faurie (Castels uniquement) et Top prix au paramétrage, sans modifier les défauts existants
+- [x] Appliquer le défaut chargé au devis interne et au chiffrage automatique, y compris après changement de site
+- [x] Ajouter la validation SQL rétrocompatible et les tests ciblés, sans publication
+- Limite : aucun recalcul réel de tour ni nouveau devis enregistré ; moteur testé sur mocks et écrans vérifiés avec lectures simulées pour les deux nouveaux défauts
+
 ## Faurie — recette catalogue Castels (28/11/2026)
 - [x] Ajouter connexion/recherche, six témoins et diagnostics distincts sans activation fournisseur
 - [x] Valider les règles de résultat avec fixtures simulées, droits serveur et écran connecté

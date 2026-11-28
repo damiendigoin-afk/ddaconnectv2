@@ -8,7 +8,6 @@
  */
 import { finiteOrNull, normalizeMeasureValue } from "@/lib/measure";
 import { useQuery } from "@tanstack/react-query";
-import { useServerFn } from "@tanstack/react-start";
 import { Camera, ChevronDown, ChevronUp, ImagePlus, Loader2, PencilLine, Check } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -20,23 +19,18 @@ import { supabase } from "@/integrations/supabase/client";
 import { insertOffersResilient, offerRows } from "@/lib/tour-recompute";
 import { useAuth } from "@/lib/auth";
 import { uploadPhoto } from "@/lib/photo";
-import type { CommercialSettings, ServicePackage } from "@/lib/pricing-engine";
 import { ocrTirePhoto } from "@/lib/tire-ocr.browser";
 import { TireConfirmPanel } from "@/components/TireConfirmPanel";
 import { confirmTireFields, consolidateWheelOcr, depthForJudgement, depthLabel, parseGaugeDepth, wheelOcrSummary, type DepthEstimate, type TireConfirmFields, type TireOcrRead, type WheelOcr } from "@/lib/tire-ocr-parse";
-import { fetchPublicTireOffers } from "@/lib/tire-provider.functions";
 import type { TireWheelAi } from "@/lib/tire-types";
+import { fetchInspectionQuoteSupplier, fetchTireEngine, quoteOffers, quoteTiresWithSupplier } from "@/lib/tire-quotes";
 import {
   GRADE_LABEL,
   SEASON_LABEL,
   TIER_LABEL,
   axleOf,
-  buildSevenOffers,
-  fetchBrandTiers,
   gradeToPriority,
-  publicItemsToOffers,
   sizeConfidenceMessage,
-  type PublicTireItem,
   judgeTire,
   needsQuote,
   oppositeWheel,
@@ -45,9 +39,7 @@ import {
   wearGrid,
   type SevenOffer,
   type TireGrade,
-  type TireOffer,
   type TireSeason,
-  quoteBrandsOf,
 } from "@/lib/tires";
 import type { PointRow } from "@/components/PointCard";
 
@@ -196,22 +188,11 @@ export function TireWheelCard({
   const axle = axleOf(code);
   const rearAxle = /ar/.test(code);
 
-  const engine = useQuery({
-    queryKey: ["tire-engine"],
-    queryFn: async () => {
-      const [settings, offers, packages, brands] = await Promise.all([
-        supabase.from("commercial_settings").select("*").limit(1).maybeSingle(),
-        supabase.from("tire_offers").select("*").eq("active", true),
-        supabase.from("service_packages").select("*").eq("active", true),
-        fetchBrandTiers(),
-      ]);
-      return {
-        settings: (settings.data ?? null) as CommercialSettings | null,
-        offers: (offers.data ?? []) as TireOffer[],
-        packages: (packages.data ?? []) as ServicePackage[],
-        brands,
-      };
-    },
+  const engine = useQuery({ queryKey: ["tire-engine"], queryFn: fetchTireEngine, staleTime: 60_000 });
+  const supplierQuery = useQuery({
+    queryKey: ["inspection-tire-supplier", inspectionId],
+    queryFn: () => fetchInspectionQuoteSupplier(inspectionId),
+    staleTime: 60_000,
   });
 
   // Dernière monte confirmée sur la fiche véhicule : proposée, jamais imposée.
@@ -231,8 +212,6 @@ export function TireWheelCard({
       } | null;
     },
   });
-
-  const publicOffers = useServerFn(fetchPublicTireOffers);
 
   const grid = wearGrid(engine.data?.settings ?? null);
   const severity = severityOf(engine.data?.settings ?? null);
@@ -271,18 +250,33 @@ export function TireWheelCard({
   // Trois photos systématiques : bande (preuve), roue complète (OCR bonus), dimension (OCR principal).
   const captureSteps = [...STEPS, CHAR_STEP];
 
-  // Consultation publique réelle des prix TTC, refaite à chaque chiffrage/recalcul.
-  const publicQuery = useQuery({
-    queryKey: ["tire-public-offers", effectiveSize, Boolean(engine.data)],
-    enabled: Boolean(effectiveSize) && Boolean(stored.grade && needsQuote(stored.grade)),
+  const quoteLoad = parsedRef.load ?? requiredLoad ?? result?.load_index ?? null;
+  const quoteSpeed = parsedRef.speed ?? requiredSpeed ?? result?.speed_index ?? null;
+  // Source enregistrée pour le site du tour ; le moteur et les contrôles restent communs au devis interne.
+  const quoteQuery = useQuery({
+    queryKey: [
+      "tire-wheel-quote",
+      inspectionId,
+      effectiveSize,
+      quoteLoad,
+      quoteSpeed,
+      result?.brand ?? null,
+      result?.season ?? null,
+      quantity,
+      supplierQuery.data?.supplier ?? null,
+    ],
+    enabled: Boolean(effectiveSize && stored.grade && needsQuote(stored.grade) && engine.data && supplierQuery.data),
     staleTime: 0,
-    queryFn: () =>
-      publicOffers({
-        data: {
-          size: effectiveSize as string,
-          brands: quoteBrandsOf(engine.data?.brands ?? [], [result?.brand ?? null]),
-        },
-      }),
+    queryFn: () => quoteTiresWithSupplier({
+      size: effectiveSize as string,
+      load: quoteLoad,
+      speed: quoteSpeed,
+      requestedBrand: result?.brand ?? null,
+      quantity,
+      engine: engine.data!,
+      ...supplierQuery.data!,
+      mountedSeason: (result?.season as TireSeason | null) ?? null,
+    }),
   });
 
 
@@ -559,31 +553,8 @@ export function TireWheelCard({
   /* ------------------------------ Propositions ----------------------------- */
 
   const offers: SevenOffer[] =
-    engine.data && stored.grade && needsQuote(stored.grade) && refConfirmed
-      ? buildSevenOffers({
-          offers: [
-            ...publicItemsToOffers(
-              (publicQuery.data?.ok ? (publicQuery.data.items as PublicTireItem[]) : []),
-              engine.data.brands,
-            ),
-            ...engine.data.offers,
-          ],
-          brands: engine.data.brands,
-          packages: engine.data.packages,
-          settings: engine.data.settings,
-          quantity,
-          mounted: {
-            brand: result?.brand ?? null,
-            model: result?.model ?? null,
-            size: result?.size ?? null,
-            season: (result?.season as TireSeason | null) ?? null,
-          },
-          required: {
-            size: effectiveSize ?? requiredSize ?? result?.size ?? null,
-            load: parsedRef.load ?? requiredLoad ?? result?.load_index ?? null,
-            speed: parsedRef.speed ?? requiredSpeed ?? result?.speed_index ?? null,
-          },
-        })
+    quoteQuery.data && stored.grade && needsQuote(stored.grade) && refConfirmed
+      ? quoteOffers(quoteQuery.data)
       : [];
 
 
@@ -828,12 +799,12 @@ export function TireWheelCard({
           </div>
 
           <p className="text-[11px] text-muted-foreground">
-            {publicQuery.isFetching
-              ? "Consultation des tarifs publics en cours…"
-              : publicQuery.data?.ok
-                ? `Tarifs publics CentralePneus consultés le ${new Date(publicQuery.data.consultedAt).toLocaleString("fr-FR")}`
+            {quoteQuery.isFetching
+              ? "Consultation du fournisseur du site en cours…"
+              : quoteQuery.data
+                ? (quoteQuery.data.warning || `Offres consultées le ${new Date(quoteQuery.dataUpdatedAt).toLocaleString("fr-FR")}`)
                 : effectiveSize
-                  ? (publicQuery.data?.error ?? "Tarif actuellement indisponible")
+                  ? (quoteQuery.error instanceof Error ? quoteQuery.error.message : "Tarif actuellement indisponible")
                   : "Référence non confirmée — le chiffrage pneus est en attente."}
           </p>
 

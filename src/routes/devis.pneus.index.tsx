@@ -21,8 +21,7 @@ import { useAuth } from "@/lib/auth";
 import { blobToDataUrl, compressImage } from "@/lib/photo";
 import { prepareCapture } from "@/lib/photo-capture";
 import { useSite } from "@/lib/site-context";
-import { supabase } from "@/integrations/supabase/client";
-import { QUOTE_TIRE_SUPPLIERS, quoteSupplierKey } from "@/lib/tires";
+import { QUOTE_TIRE_SUPPLIERS } from "@/lib/tires";
 import { FAURIE_SITE_CODE } from "@/lib/faurie";
 import { TOP_PRICE_OPTION } from "@/lib/tire-top-price-source";
 import { suggestBrands } from "@/lib/tire-brands";
@@ -34,9 +33,11 @@ import { QUOTE_PHOTOS_KEY, type QuotePhoto } from "@/lib/tire-step";
 import {
   EMPTY_TIRE_QUOTE_FORM,
   fetchTireEngine,
+  fetchSiteQuoteSupplier,
   formFromReference,
-  quoteManualTires,
-  quoteTopPriceTires,
+  parseQuoteSupplierMode,
+  siteQuoteSupplierMode,
+  quoteTiresWithSupplier,
   quoteOffers,
   saveTireQuote,
   updateTireQuoteOffers,
@@ -135,22 +136,16 @@ function TireQuotePage() {
   const siteSupplier = useQuery({
     queryKey: ["tire-supplier-site", site?.id ?? null],
     enabled: Boolean(site?.id),
-    queryFn: async () => {
-      const { data } = await supabase
-        .from("tire_supplier_site_settings")
-        .select("default_supplier")
-        .eq("site_id", site!.id)
-        .maybeSingle();
-      return quoteSupplierKey(data?.default_supplier);
-    },
+    queryFn: () => fetchSiteQuoteSupplier(site!.id, site!.code),
   });
-  const [supplier, setSupplier] = useState<QuoteSupplierMode | null>(null);
+  const supplierSiteKey = site?.id ?? "groupe";
+  const [supplierChoice, setSupplierChoice] = useState<{ siteKey: string; mode: QuoteSupplierMode } | null>(null);
+  const manualSupplier = supplierChoice?.siteKey === supplierSiteKey ? supplierChoice.mode : null;
   /** Faurie : Castels uniquement (le serveur refuse tout autre site, sans repli). */
   const faurieSite = site?.code === FAURIE_SITE_CODE;
-  const chosen: QuoteSupplierMode = supplier ?? siteSupplier.data ?? "centralepneus";
-  const activeSupplier: QuoteSupplierMode = chosen === "faurie" && !faurieSite ? (siteSupplier.data ?? "centralepneus") : chosen;
-  /** Option « Top prix » du sélecteur Fournisseur (seul point d'entrée). */
-  const [topPrice, setTopPrice] = useState(false);
+  const chosen: QuoteSupplierMode = manualSupplier ?? siteSupplier.data ?? "centralepneus";
+  const activeSupplier = siteQuoteSupplierMode(chosen, site?.code);
+  const topPrice = activeSupplier === "top_price";
 
 
   const set = (patch: Partial<TireQuoteForm>) => {
@@ -170,27 +165,23 @@ function TireQuotePage() {
     mutationFn: async () => {
       if (!size) throw new Error("Dimension incomplète : largeur, série et diamètre sont nécessaires.");
       const data = engine.data ?? (await fetchTireEngine());
-      if (topPrice) {
-        return quoteTopPriceTires({
-          size,
-          load: form.load.trim() || null,
-          speed: form.speed.trim().toUpperCase() || null,
-          requestedBrand: form.brand.trim() || null,
-          quantity: form.quantity,
-          engine: data,
-          siteId: site?.id ?? null,
-          withFaurie: faurieSite,
-        });
+      let supplier = activeSupplier;
+      // Un clic pendant le chargement attend la valeur enregistrée : jamais un faux défaut CentralePneus.
+      if (!manualSupplier && site?.id && !siteSupplier.data) {
+        const fresh = await siteSupplier.refetch();
+        if (fresh.error) throw new Error("Fournisseur par défaut du site indisponible : réessayez.");
+        supplier = siteQuoteSupplierMode(fresh.data, site.code);
       }
-      return quoteManualTires({
+      return quoteTiresWithSupplier({
         size,
         load: form.load.trim() || null,
         speed: form.speed.trim().toUpperCase() || null,
         requestedBrand: form.brand.trim() || null,
         quantity: form.quantity,
         engine: data,
-        supplier: activeSupplier,
+        supplier,
         siteId: site?.id ?? null,
+        siteCode: site?.code ?? null,
       });
     },
     onSuccess: (r) => {
@@ -350,9 +341,10 @@ function TireQuotePage() {
               aria-label="Fournisseur"
               value={topPrice ? TOP_PRICE_OPTION : activeSupplier === "faurie" ? FAURIE_OPTION : activeSupplier}
               onChange={(e) => {
-                const isTop = e.target.value === TOP_PRICE_OPTION;
-                setTopPrice(isTop);
-                if (!isTop) setSupplier(e.target.value === FAURIE_OPTION ? "faurie" : quoteSupplierKey(e.target.value));
+                const mode = e.target.value === TOP_PRICE_OPTION || e.target.value === FAURIE_OPTION
+                  ? parseQuoteSupplierMode(e.target.value === TOP_PRICE_OPTION ? "top_price" : "faurie")
+                  : parseQuoteSupplierMode(e.target.value);
+                setSupplierChoice({ siteKey: supplierSiteKey, mode });
                 setResult(null);
                 setSavedId(null);
                 setAdjust(0);

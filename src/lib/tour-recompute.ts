@@ -11,21 +11,20 @@ import { supabase } from "@/integrations/supabase/client";
 import { localDocText } from "@/lib/doc-text.browser";
 import { axleMonteLabel, consolidateAxles, readingsFromPoints } from "./tire-axle";
 import { ocrBatteryTest } from "./ocr.functions";
-import type { CommercialSettings, ServicePackage } from "./pricing-engine";
 import { blobToDataUrl, mediaUrl } from "./photo";
 import { normalizeTireRequirement } from "./tour-tire-analysis";
-import { fetchPublicTireOffers } from "./tire-provider.functions";
 import type { TireLabelAi, TireWheelAi } from "./tire-types";
 import {
+  fetchInspectionQuoteSupplier,
+  fetchTireEngine,
+  quoteOffers,
+  quoteTiresWithSupplier,
+  type ManualQuoteResult,
+} from "./tire-quotes";
+import {
   axleKindOf,
-  buildSevenOffers,
-  quoteBrandsOf,
-  fetchBrandTiers,
-  publicItemsToOffers,
   requiredFromLabel,
-  type PublicTireItem,
   type SevenOffer,
-  type TireOffer,
   type TireSeason,
 } from "./tires";
 
@@ -144,6 +143,7 @@ async function rebuildTireOffers(inspectionId: string, points: PointRow[], repor
   const wheels = points.filter((p) => /^pneu_/.test(p.point_key) && isDefect(p.status));
   if (!wheels.length) return;
 
+  const supplierContext = await fetchInspectionQuoteSupplier(inspectionId);
   const labelPoint = points.find((p) => p.point_key === "etiquette_pneus");
   const stored = (labelPoint?.tire_label ?? null) as { label?: TireLabelAi | null } | null;
   const label = stored?.label ?? null;
@@ -176,17 +176,8 @@ async function rebuildTireOffers(inspectionId: string, points: PointRow[], repor
     if (bySelected.has(w.id)) axleTaken.add(axleKindOf(w.point_key.replace("pneu_", "")));
   }
 
-  const [settingsRes, catalogRes, packagesRes, brands] = await Promise.all([
-    supabase.from("commercial_settings").select("*").limit(1).maybeSingle(),
-    supabase.from("tire_offers").select("*").eq("active", true),
-    supabase.from("service_packages").select("*").eq("active", true),
-    fetchBrandTiers(),
-  ]);
-  const settings = (settingsRes.data ?? null) as CommercialSettings | null;
-  const catalog = (catalogRes.data ?? []) as TireOffer[];
-  const packages = (packagesRes.data ?? []) as ServicePackage[];
-
-  const publicCache = new Map<string, PublicTireItem[]>();
+  const engine = await fetchTireEngine();
+  const quoteCache = new Map<string, Promise<ManualQuoteResult>>();
 
   for (const wheel of wheels) {
     const code = wheel.point_key.replace("pneu_", "");
@@ -214,40 +205,33 @@ async function rebuildTireOffers(inspectionId: string, points: PointRow[], repor
       continue;
     }
 
-    let items = publicCache.get(required.size);
-    if (!items) {
-      // Marques des gammes paramétrées : consultées explicitement chez le
-      // fournisseur, sinon elles restent invisibles au-delà de la 1re page.
-      const neededBrands = quoteBrandsOf(brands, [mountedAi?.brand ?? null]);
-      const res = await fetchPublicTireOffers({ data: { size: required.size, brands: neededBrands } });
-
-      if (!res.ok) {
-        report.notes.push(`Tarifs publics indisponibles pour ${required.size} : ${res.error}`);
-        items = [];
-      } else {
-        items = res.items as PublicTireItem[];
-      }
-      publicCache.set(required.size, items);
-    }
-
     // Le chiffrage est toujours par paire sur un essieu, même si une seule roue
     // est signalée. Le regroupement final peut ensuite fusionner deux essieux en 4.
     const quantity = 2;
-
-    const offers = buildSevenOffers({
-      offers: [...publicItemsToOffers(items, brands), ...catalog],
-      brands,
-      packages,
-      settings,
-      quantity,
-      mounted: {
-        brand: mountedAi?.brand ?? null,
-        model: mountedAi?.model ?? null,
+    const cacheKey = JSON.stringify([
+      required.size,
+      required.load,
+      required.speed,
+      mountedAi?.brand ?? null,
+      mountedAi?.season ?? null,
+    ]);
+    let pending = quoteCache.get(cacheKey);
+    if (!pending) {
+      pending = quoteTiresWithSupplier({
         size: required.size,
-        season: (mountedAi?.season as TireSeason | null) ?? null,
-      },
-      required,
-    });
+        load: required.load,
+        speed: required.speed,
+        requestedBrand: mountedAi?.brand ?? null,
+        quantity,
+        engine,
+        ...supplierContext,
+        mountedSeason: (mountedAi?.season as TireSeason | null) ?? null,
+      });
+      quoteCache.set(cacheKey, pending);
+    }
+    const priced = await pending;
+    if (priced.warning) report.notes.push(`${wheel.point_label} : ${priced.warning}`);
+    const offers = quoteOffers(priced);
 
     const keptSlot = selectedSlotByPoint.get(wheel.id) ?? null;
     const kept = keptSlot ? offers.find((o) => o.slot === keptSlot && o.available && o.totalTtc != null) ?? null : null;

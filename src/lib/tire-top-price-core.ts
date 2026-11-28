@@ -95,6 +95,8 @@ export async function runTopPrice(
     requestedBrand: string | null;
     quantity: number;
     engine: TopPriceEngine;
+    /** Monte connue du tour interne ; la façade web conserve null. */
+    mountedSeason?: TireSeason | null;
   },
   sources: TopPriceSources,
 ): Promise<TopPriceResult> {
@@ -154,7 +156,7 @@ export async function runTopPrice(
     packages: engine.packages,
     settings: engine.settings,
     quantity: args.quantity,
-    mounted: { brand: args.requestedBrand, model: null, size: args.size, season: null },
+    mounted: { brand: args.requestedBrand, model: null, size: args.size, season: args.mountedSeason ?? null },
     required,
   });
   const top = new Map<string, SevenOffer>();

@@ -20,7 +20,6 @@ import {
   SEVERITY_LABEL,
   TIER_LABEL,
   QUOTE_TIRE_SUPPLIERS,
-  quoteSupplierKey,
   applyMargin,
   fetchBrandTiers,
   type BrandTierRow,
@@ -28,6 +27,8 @@ import {
   type TireOffer,
   type TireTier,
 } from "@/lib/tires";
+import { FAURIE_SITE_CODE } from "@/lib/faurie";
+import { parseQuoteSupplierMode, saveSiteQuoteSupplier, siteQuoteSupplierMode } from "@/lib/tire-quotes";
 
 export const Route = createFileRoute("/parametrage/chiffrage")({
   head: () => ({
@@ -476,20 +477,28 @@ function SiteTireSuppliers() {
         supabase.from("tire_supplier_site_settings").select("site_id, default_supplier"),
       ]);
       if (sites.error) throw sites.error;
+      if (settings.error) throw settings.error;
       return (sites.data ?? []).map((s) => ({
         id: s.id,
+        code: s.code,
         name: s.code === "dda" ? "Lalinde" : s.name,
-        supplier: quoteSupplierKey(settings.data?.find((x) => x.site_id === s.id)?.default_supplier),
+        supplier: siteQuoteSupplierMode(settings.data?.find((x) => x.site_id === s.id)?.default_supplier, s.code),
       }));
     },
   });
-  async function change(siteId: string, value: string) {
-    const { error } = await supabase
-      .from("tire_supplier_site_settings")
-      .upsert({ site_id: siteId, default_supplier: value, updated_at: new Date().toISOString() }, { onConflict: "site_id" });
-    if (error) toast.error("Enregistrement impossible.");
-    else toast.success("Fournisseur par défaut enregistré");
-    await q.refetch();
+  async function change(siteId: string, siteCode: string | null, value: string) {
+    const supplier = parseQuoteSupplierMode(value);
+    if (supplier === "faurie" && siteCode !== FAURIE_SITE_CODE) {
+      toast.error("Faurie est réservé à Castels.");
+      return;
+    }
+    try {
+      await saveSiteQuoteSupplier({ siteId, siteCode, supplier });
+      toast.success("Fournisseur par défaut enregistré");
+      await q.refetch();
+    } catch {
+      toast.error("Enregistrement impossible.");
+    }
   }
   return (
     <div className="mt-1 space-y-2">
@@ -497,8 +506,9 @@ function SiteTireSuppliers() {
         <div key={s.id} className="grid grid-cols-[7rem_1fr] items-center gap-2">
           <span className="text-sm font-semibold">{s.name}</span>
           <select
+            aria-label={`Fournisseur pneus par défaut — ${s.name}`}
             value={s.supplier}
-            onChange={(e) => void change(s.id, e.target.value)}
+            onChange={(e) => void change(s.id, s.code, e.target.value)}
             className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
           >
             {QUOTE_TIRE_SUPPLIERS.map((o) => (
@@ -506,12 +516,13 @@ function SiteTireSuppliers() {
                 {o.label}
               </option>
             ))}
+            {s.code === FAURIE_SITE_CODE ? <option value="faurie">Faurie</option> : null}
+            <option value="top_price">Top prix</option>
           </select>
         </div>
       ))}
       <p className="text-xs text-muted-foreground">
-        Prépositionné dans Devis pneus, modifiable à chaque devis. Districash reste indisponible
-        tant que la connexion automatique n&apos;est pas validée (Paramètres API).
+        Prépositionné dans Devis pneus et le chiffrage automatique, modifiable ponctuellement sans changer ce défaut.
       </p>
     </div>
   );
