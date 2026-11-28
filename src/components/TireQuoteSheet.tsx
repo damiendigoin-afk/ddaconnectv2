@@ -11,6 +11,7 @@ import { TireOrderDialog } from "@/components/TireOrderDialog";
 import { canOrderOffer } from "@/lib/tire-supplier-order";
 import { offerPriceLines, UNIT_HT_LABEL } from "@/lib/tire-quote-display";
 import { hiddenEntrySlots } from "@/lib/tire-quote-entry-visibility";
+import { faurieOfferRef, isFaurieOffer, openFaurieAndCopy, type FaurieCopyResult } from "@/lib/faurie-portal-link";
 
 
 export type TireQuoteHeader = {
@@ -211,10 +212,43 @@ function SupplierLink({ offer, order }: { offer: SevenOffer; order?: { size: str
         >
           Commander chez le fournisseur ({link.label}) ↗
         </a>
+      ) : isFaurieOffer(offer) ? (
+        <FaurieOpenButton offer={offer} />
       ) : (
         <span className="text-muted-foreground/70">Lien fournisseur indisponible</span>
       )}
     </div>
+  );
+}
+
+function FaurieOpenButton({ offer }: { offer: SevenOffer }) {
+  const ref = faurieOfferRef(offer);
+  const [result, setResult] = useState<FaurieCopyResult | null>(null);
+  const [prevRef, setPrevRef] = useState(ref);
+  if (prevRef !== ref) {
+    setPrevRef(ref);
+    setResult(null);
+  }
+  const onClick = () => {
+    const clip = typeof navigator !== "undefined" && navigator.clipboard ? navigator.clipboard.writeText.bind(navigator.clipboard) : null;
+    const { copy } = openFaurieAndCopy(ref, { open: (u, t, f) => window.open(u, t, f), writeText: clip });
+    void copy.then(setResult);
+  };
+  return (
+    <span className="flex flex-col items-end gap-0.5">
+      <button type="button" onClick={onClick} className="font-semibold text-muted-foreground underline underline-offset-2 hover:text-foreground">
+        Ouvrir Faurie et copier la référence ↗
+      </button>
+      {result?.status === "copied" ? (
+        <span role="status" className="text-muted-foreground">Référence copiée : {result.ref}</span>
+      ) : result?.status === "copy_failed" ? (
+        <span role="alert" className="text-destructive">
+          Copie impossible, sélectionnez la référence : <span className="select-all font-mono text-foreground">{result.ref}</span>
+        </span>
+      ) : result?.status === "no_ref" ? (
+        <span role="status" className="text-muted-foreground">Référence indisponible pour cette offre</span>
+      ) : null}
+    </span>
   );
 }
 
