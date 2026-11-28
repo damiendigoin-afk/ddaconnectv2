@@ -5,7 +5,7 @@ vi.mock("@/integrations/supabase/client", () => ({ supabase: {} }));
 import { faurieTyreOffers, type FaurieTyreRes } from "@/lib/faurie-tyres";
 import { runTopPrice } from "@/lib/tire-top-price-core";
 import { tireQuoteCustomerFields } from "@/lib/tire-quotes";
-import { nextTopPriceAlternative, prevTopPriceAlternative, topPriceBrandAlternatives, type BrandTierRow, type TireOffer } from "@/lib/tires";
+import { buildSevenOffers, nextTopPriceAlternative, prevTopPriceAlternative, topPriceBrandAlternatives, type BrandTierRow, type TireOffer } from "@/lib/tires";
 import type { FaurieArticle } from "@/lib/faurie-recipe";
 
 const brands = [
@@ -107,5 +107,40 @@ describe("Repère client / véhicule du devis", () => {
     expect(tireQuoteCustomerFields({ customerName: "", plate: " ", vehicleLabel: "" })).toEqual({ customer_name: null, plate: null, vehicle_label: null });
     expect(tireQuoteCustomerFields({ customerName: " Dupont ", plate: "ab-123-cd", vehicleLabel: "Clio V" })).toEqual({ customer_name: "Dupont", plate: "AB-123-CD", vehicle_label: "Clio V" });
     expect(tireQuoteCustomerFields({ customerName: "Martin", plate: "AB-123-CD", vehicleLabel: "" }).customer_name).toBe("Martin");
+  });
+});
+
+describe("Régression Faurie Castels 225/45 R19 : marque « GOOD YEAR » avec espace", () => {
+  const cfg = [
+    { brand: "Michelin", tier: "haut", active: true, is_default: true, sort_order: 1 },
+    { brand: "Goodyear", tier: "haut", active: true, is_default: false, sort_order: 2 },
+    { brand: "Kleber", tier: "milieu", active: true, is_default: true, sort_order: 1 },
+  ] as unknown as BrandTierRow[];
+  const a = (ref: string, brand: string, des: string, pa: number, q: number): FaurieArticle => ({
+    ...art(ref, brand, des, pa, q), tyre: { brand, model: null, dimension: null, indices: "96W", season: null },
+  });
+  const r225: FaurieTyreRes = { ok: true, error: "", consultedAt: "2026-11-28T18:20:00Z", results: [{ articles: [
+    a("7711706051", "KLEBER", "225/45 R19 96W B A B 70 DYNAXER HP5", 124.29, 14),
+    a("7711700302", "GOOD YEAR", "225/45 R19 96W C A A 69 EAGLE F1 ASYMMETRIC 6 XL", 161.88, 14),
+    a("7711644402", "GOOD YEAR", "225/45 R19 96W C B B 71 VECTOR 4SEASONS GEN-2 XL", 161.6, 16),
+    a("7711710077", "MICHELIN", "225/45 R19 96W B B B 72 CROSSCLIMATE 3", 172.53, 63),
+    a("7711701743", "KLEBER", "225/45 R19 96V C B A 69 QUADRAXER SUV XL", 132.33, 0),
+  ] }] };
+  const offers = faurieTyreOffers(r225, 2, () => null).offers;
+  const slot = (g: { slot: string; supplierRef?: string | null }[], s: string) => g.find((x) => x.slot === s)?.supplierRef ?? null;
+
+  it("mode Faurie : Eagle F1 en haut été (Michelin sans été en stock), Kleber milieu été, milieu 4 saisons vide", () => {
+    const g = buildSevenOffers({ offers, brands: cfg, settings, quantity: 2, mounted: { brand: null, model: null, size: "225/45R19", season: null }, required: { size: "225/45R19", load: null, speed: null } });
+    expect(slot(g, "haut_ete")).toBe("7711700302");
+    expect(slot(g, "milieu_ete")).toBe("7711706051");
+    expect(slot(g, "milieu_quatre_saisons")).toBeNull();
+    // Haut 4 saisons : marque par défaut du paramétrage (Michelin) prioritaire ; Vector reste accessible en alternative.
+    expect(slot(g, "haut_quatre_saisons")).toBe("7711710077");
+    const alts = topPriceBrandAlternatives({ offers, brands: cfg, tier: "haut", season: "quatre_saisons", required: { size: "225/45R19", load: null, speed: null } });
+    expect(alts.map((o) => o.supplier_ref)).toContain("7711644402");
+  });
+  it("marque montée « Goodyear » = « GOOD YEAR » pour le remplacement à l'identique", () => {
+    const g = buildSevenOffers({ offers, brands: cfg, settings, quantity: 2, mounted: { brand: "Goodyear", model: null, size: "225/45R19", season: "ete" }, required: { size: "225/45R19", load: null, speed: null } });
+    expect(g.find((x) => x.kind === "identique")?.brand).toBe("GOOD YEAR");
   });
 });

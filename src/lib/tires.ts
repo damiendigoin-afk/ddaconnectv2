@@ -872,10 +872,11 @@ export function buildSevenOffers(args: {
   const out: SevenOffer[] = [];
 
   /* 1. Remplacement à l'identique (même marque/modèle, même saison). */
-  const b = (mounted.brand ?? "").trim().toLowerCase();
+  // Clé de marque normalisée (« GOOD YEAR » = « Goodyear ») : même règle que le référentiel.
+  const b = normalizeBrandKey(mounted.brand);
   const m = (mounted.model ?? "").trim().toLowerCase();
   const sameBrand = b
-    ? offers.filter((o) => o.active && sizeMatch(o) && o.brand.trim().toLowerCase() === b)
+    ? offers.filter((o) => o.active && sizeMatch(o) && normalizeBrandKey(o.brand) === b)
     : [];
   const identical =
     cheapest(
@@ -944,13 +945,13 @@ export function buildSevenOffers(args: {
       const brand = tierBrands[0] ?? defaultBrandOf(brands, tier);
       let offer: TireOffer | null = null;
       for (const candidateBrand of tierBrands) {
-        const brandKey = candidateBrand.trim().toLowerCase();
+        const brandKey = normalizeBrandKey(candidateBrand);
         const pool = offers.filter(
           (o) =>
             o.active &&
             sizeMatch(o) &&
             !used.has(String(o.id)) &&
-            o.brand.trim().toLowerCase() === brandKey &&
+            normalizeBrandKey(o.brand) === brandKey &&
             sourceHtOf(o) > 0 &&
             Number.isFinite(sourceHtOf(o)) &&
             offerMeetsRequirement({
