@@ -1,3 +1,10 @@
+## Faurie — Paramètres API, Castels (28/11/2026)
+- [x] Ajouter saisie sécurisée, statut et suppression par garage avec contrôle administrateur serveur
+- [x] Tester permissions, isolation Castels, absence de secrets dans les réponses et page connectée ordinateur/téléphone
+- [x] Livrer bilan dans docs/FAURIE-PARAMETRES-API-2026-11-28.md et coût mesuré sans publication
+- Sauvegarde réelle d'un compte fournisseur non exercée : aucun identifiant Faurie disponible ; cycle complet testé sur stockage simulé
+- Catalogue authentifié bloqué : méthode de consultation serveur autorisée non disponible
+
 ## Faurie — étape 1, Castels uniquement (28/11/2026)
 - [x] Vérifier les connexions et la présence d'accès configurés, sans lire les secrets
 - [x] Tenter l'accès public anonyme, constater l'absence de catalogue vérifiable

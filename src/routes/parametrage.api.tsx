@@ -10,6 +10,7 @@ import { IxellioSettings } from "@/components/IxellioSettings";
 import { IxellioPartsDiag } from "@/components/IxellioPartsDiag";
 import { IxellioLaborDiag } from "@/components/IxellioLaborDiag";
 import { DistricashSettings } from "@/components/DistricashSettings";
+import { FaurieSettings } from "@/components/FaurieSettings";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
 
@@ -166,6 +167,8 @@ function ApiSettings() {
           <h2 className="text-sm font-extrabold uppercase">Connexion Districash</h2>
           <DistricashSettings />
         </section>
+
+        <FaurieSettings />
 
         <section className="card-surface space-y-3 p-4">
           <h2 className="text-sm font-extrabold uppercase">Communication</h2>
