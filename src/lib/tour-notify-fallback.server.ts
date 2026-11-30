@@ -1,6 +1,8 @@
 import { brandedEmail, emailButton, sendEmail } from "./email.server";
 import {
   classifyProviderOutcome,
+  frontOfficeErrorMessage,
+  UNCERTAIN_SEND_MESSAGE,
   frontOfficeIdempotencyKey,
   normalizeFrontOfficeRecipients,
   unclaimedMessage,
@@ -122,7 +124,11 @@ export async function sendTourFallbackNotice(args: {
         providerId: accepted ? (res.id ?? null) : null,
         error,
       });
-      return { accepted, already: false, error: error ?? "" };
+      return {
+        accepted,
+        already: false,
+        error: accepted ? "" : outcome === "uncertain" ? UNCERTAIN_SEND_MESSAGE : frontOfficeErrorMessage(error),
+      };
     }),
   );
 

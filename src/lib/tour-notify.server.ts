@@ -3,6 +3,8 @@ import {
   acceptedProviderSend,
   aggregateFrontOfficeResults,
   classifyProviderOutcome,
+  frontOfficeErrorMessage,
+  UNCERTAIN_SEND_MESSAGE,
   emailLogOutcome,
   frontOfficeIdempotencyKey,
   unclaimedMessage,
@@ -316,7 +318,13 @@ export async function notifyTourCompleted(args: {
       }
       return acceptedProviderSend(result)
         ? result
-        : { ...result, ok: false, error: outcome.error_message ?? "Envoi non confirmé" };
+        : {
+            ...result,
+            ok: false,
+            error: claimOutcome === "uncertain"
+              ? UNCERTAIN_SEND_MESSAGE
+              : frontOfficeErrorMessage(outcome.error_message) || "Envoi non confirmé",
+          };
     }),
   );
   const fresh = results.filter((r) => !r.already);

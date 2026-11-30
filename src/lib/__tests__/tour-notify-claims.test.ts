@@ -110,7 +110,7 @@ vi.mock("../email.server", () => {
 
 import { notifyTourCompleted } from "../tour-notify.server";
 import { sendTourFallbackNotice } from "../tour-notify-fallback.server";
-import { classifyProviderOutcome } from "../tour-notify-core";
+import { classifyProviderOutcome, frontOfficeErrorMessage, UNCERTAIN_SEND_MESSAGE } from "../tour-notify-core";
 
 const auto = () =>
   notifyTourCompleted({ inspectionId: "t1", origin: "https://x.test", mode: "automatic", logId: null });
@@ -203,6 +203,42 @@ describe("notification automatique de clôture : une seule par tour et destinata
     };
     expect((await auto()).ok).toBe(false);
     expect(db.claims.get("t1|fo@test.fr")?.status).toBe("uncertain");
+  });
+
+  it("409 Resend : message rendu incertain, jamais « déjà envoyée » ni JSON, première réponse et retry", async () => {
+    for (const name of ["invalid_idempotent_request", "concurrent_idempotent_requests"]) {
+      const raw = JSON.stringify({ statusCode: 409, name, message: "x" });
+      for (const mode of ["automatic", "manual"] as const) {
+        db.claims.clear();
+        sends = [];
+        provider = async () => ({ ok: false, status: 409, error: raw });
+        const call = () =>
+          mode === "automatic"
+            ? auto()
+            : notifyTourCompleted({ inspectionId: "t1", origin: "https://x.test", mode: "manual" });
+        const first = await call();
+        expect(first.ok).toBe(false);
+        expect(first.error).toBe(UNCERTAIN_SEND_MESSAGE);
+        expect(frontOfficeErrorMessage(first.error)).toBe(UNCERTAIN_SEND_MESSAGE);
+        const retry = await auto();
+        const shown = frontOfficeErrorMessage(retry.error);
+        expect(retry.ok).toBe(false);
+        expect(shown).toMatch(/incertaine/);
+        expect(shown).not.toMatch(/déjà envoyée|statusCode|\{/);
+        if (mode === "automatic") expect(sends).toHaveLength(1);
+      }
+      db.claims.clear();
+      sends = [];
+      provider = async () => ({ ok: false, status: 409, error: raw });
+      const f1 = await fallback();
+      expect(f1.ok).toBe(false);
+      expect(frontOfficeErrorMessage(f1.error)).toBe(UNCERTAIN_SEND_MESSAGE);
+      const f2 = await fallback();
+      expect(f2.ok).toBe(false);
+      expect(frontOfficeErrorMessage(f2.error)).toMatch(/incertaine/);
+      expect(frontOfficeErrorMessage(f2.error)).not.toMatch(/déjà envoyée|statusCode|\{/);
+      expect(frontOfficeErrorMessage(raw)).toBe(UNCERTAIN_SEND_MESSAGE);
+    }
   });
 
   it("échec de réservation => aucun envoi", async () => {

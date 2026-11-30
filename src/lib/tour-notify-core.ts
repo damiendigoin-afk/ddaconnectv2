@@ -51,12 +51,15 @@ export function frontOfficeIdempotencyKey(args: {
   return key;
 }
 
+export const UNCERTAIN_SEND_MESSAGE =
+  "Issue de l’envoi incertaine — vérifiez l’historique des envois avant tout renvoi manuel.";
+
 /** Message lisible pour un échec de notification (jamais le JSON brut du fournisseur). */
 export function frontOfficeErrorMessage(raw: string | null | undefined): string {
   const t = String(raw ?? "");
   if (!t.trim()) return "";
-  if (/invalid_idempotent_request|idempotency key/i.test(t))
-    return "Notification déjà envoyée pour ce tour — aucun doublon envoyé.";
+  if (/invalid_idempotent_request|concurrent_idempotent_requests|idempotency key|issue incertaine/i.test(t))
+    return UNCERTAIN_SEND_MESSAGE;
   if (/^\s*[{[]/.test(t) || /statusCode|"name"\s*:/.test(t)) {
     const code = /"statusCode"\s*:\s*(\d+)/.exec(t)?.[1];
     return `Le service d’envoi a refusé le message${code ? ` (code ${code})` : ""}. Renvoyez la notification depuis le rapport.`;
