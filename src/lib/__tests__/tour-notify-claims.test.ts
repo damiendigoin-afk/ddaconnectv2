@@ -48,6 +48,8 @@ const sb = {
     if (a["_attempt"] === null) {
       if (a["_status"] === "sent" && (!c || ["failed", "uncertain"].includes(c.status)))
         db.claims.set(k, { status: "sent", attempt: c?.attempt ?? 1, provider_id: a["_provider_id"] as string });
+      else if (a["_status"] === "uncertain" && (!c || c.status === "failed"))
+        db.claims.set(k, { status: "uncertain", attempt: c?.attempt ?? 1, provider_id: null });
     } else if (c && c.attempt === a["_attempt"] && c.status === "reserved") {
       c.status = a["_status"] as string;
       c.provider_id = a["_provider_id"] as string | null;
@@ -225,7 +227,7 @@ describe("notification automatique de clôture : une seule par tour et destinata
         expect(retry.ok).toBe(false);
         expect(shown).toMatch(/incertaine/);
         expect(shown).not.toMatch(/déjà envoyée|statusCode|\{/);
-        if (mode === "automatic") expect(sends).toHaveLength(1);
+        expect(sends).toHaveLength(1);
       }
       db.claims.clear();
       sends = [];
@@ -239,6 +241,31 @@ describe("notification automatique de clôture : une seule par tour et destinata
       expect(frontOfficeErrorMessage(f2.error)).not.toMatch(/déjà envoyée|statusCode|\{/);
       expect(frontOfficeErrorMessage(raw)).toBe(UNCERTAIN_SEND_MESSAGE);
     }
+  });
+
+  it("manuel 409/réseau puis clôture auto => aucun nouvel appel fournisseur", async () => {
+    const cases: Array<() => Promise<{ ok: boolean; status: number; error?: string }>> = [
+      async () => ({ ok: false, status: 409, error: "invalid_idempotent_request" }),
+      async () => ({ ok: false, status: 409, error: "concurrent_idempotent_requests" }),
+      async () => {
+        throw new Error("network");
+      },
+    ];
+    for (const p of cases) {
+      db.claims.clear();
+      sends = [];
+      provider = p;
+      await notifyTourCompleted({ inspectionId: "t1", origin: "https://x.test", mode: "manual" });
+      expect(db.claims.get("t1|fo@test.fr")?.status).toBe("uncertain");
+      expect((await auto()).ok).toBe(false);
+      expect((await fallback()).ok).toBe(false);
+      expect(sends).toHaveLength(1);
+    }
+    // jamais de dégradation d'une preuve sent
+    db.claims.set("t1|fo@test.fr", { status: "sent", attempt: 1, provider_id: "re_x" });
+    provider = cases[0]!;
+    await notifyTourCompleted({ inspectionId: "t1", origin: "https://x.test", mode: "manual" });
+    expect(db.claims.get("t1|fo@test.fr")?.status).toBe("sent");
   });
 
   it("échec de réservation => aucun envoi", async () => {

@@ -306,7 +306,7 @@ export async function notifyTourCompleted(args: {
           ? { ...outcome, error_message: `Issue incertaine : ${outcome.error_message ?? ""}`.slice(0, 500) }
           : outcome)
         .eq("id", emailLog.id);
-      if (attempt !== null || claimOutcome === "sent") {
+      if (attempt !== null || claimOutcome !== "failed") {
         await settleTourRecipient(sb, {
           inspectionId: args.inspectionId,
           recipient: to,

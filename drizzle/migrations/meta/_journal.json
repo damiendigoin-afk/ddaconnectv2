@@ -498,6 +498,13 @@
       "when": 1796053689450,
       "tag": "0070_tour_notification_claims",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1796054284839,
+      "tag": "0071_tour_notification_manual_uncertain",
+      "breakpoints": true
     }
   ]
 }
