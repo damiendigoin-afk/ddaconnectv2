@@ -2,10 +2,10 @@ import { brandedEmail, emailButton, sendEmailWithAttachments } from "./email.ser
 import {
   acceptedProviderSend,
   aggregateFrontOfficeResults,
-  
+  classifyProviderOutcome,
   emailLogOutcome,
   frontOfficeIdempotencyKey,
-  payloadFingerprint,
+  unclaimedMessage,
   normalizeFrontOfficeRecipients,
 } from "./tour-notify-core";
 
@@ -23,6 +23,10 @@ function esc(v: string): string {
     .replace(/"/g, "&quot;");
 }
 
+
+// Chargement unique du client serveur (évite des imports concurrents divergents).
+let adminModule: Promise<typeof import("@/integrations/supabase/client.server")> | undefined;
+const loadAdmin = () => (adminModule ??= import("@/integrations/supabase/client.server"));
 
 export type TourNotifyResult = {
   ok: boolean;
@@ -45,32 +49,10 @@ export async function notifyTourCompleted(args: {
   mode?: "automatic" | "manual";
   /** Tentative déjà ouverte par l'appelant (clôture) : on la réutilise. */
   logId?: string | null;
+  /** Renvoi manuel : identifiant de la demande (un double envoi de la même demande est dédoublonné). */
+  requestId?: string;
 }): Promise<TourNotifyResult> {
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const sb = supabaseAdmin;
-
-  if (args.skipIfAlreadySent) {
-    const { data: already } = await sb
-      .from("tour_notifications")
-      .select("recipients, photo_count")
-      .eq("inspection_id", args.inspectionId)
-      .in("status", ["sent", "partial"])
-      .limit(1);
-    const hit = ((already ?? []) as Row[])[0];
-    if (hit) {
-      if (args.logId) {
-        await sb
-          .from("tour_notifications")
-          .update({ status: "skipped", error_message: "Notification déjà envoyée pour ce tour" })
-          .eq("id", args.logId);
-      }
-      return {
-        ok: true,
-        recipients: (hit["recipients"] as string[]) ?? [],
-        photoCount: Number(hit["photo_count"] ?? 0),
-      };
-    }
-  }
+  const sb = (await loadAdmin()).supabaseAdmin;
 
   // Journalisation systématique : la tentative est tracée avant toute lecture,
   // pour qu'un échec précoce reste visible dans l'historique du tour.
@@ -257,10 +239,22 @@ export async function notifyTourCompleted(args: {
     ? [{ filename: `tour-${plate.replace(/[^A-Za-z0-9-]/g, "")}.pdf`, content: pdfBase64 }]
     : [];
   const mode = args.mode ?? (args.skipIfAlreadySent ? "automatic" : "manual");
-  const attemptId = mode === "manual" ? crypto.randomUUID() : undefined;
+  const attemptId = mode === "manual" ? (args.requestId ?? crypto.randomUUID()) : undefined;
+  const { claimTourRecipient, settleTourRecipient } = await import("./tour-notify-claim.server");
 
-  const results = await Promise.all(
-    recipients.map(async (to) => {
+  type R = { ok: boolean; id?: string | undefined; status?: number | undefined; error?: string | undefined; already?: boolean };
+  const results: R[] = await Promise.all(
+    recipients.map(async (to): Promise<R> => {
+      // Automatique : réservation atomique AVANT tout appel fournisseur.
+      let attempt: number | null = null;
+      if (mode === "automatic") {
+        const claim = await claimTourRecipient(sb, args.inspectionId, to);
+        if (!claim.claimed) {
+          if (claim.status === "sent") return { ok: true, id: "already", already: true };
+          return { ok: false, status: 0, error: `${to} : ${unclaimedMessage(claim.status)}` };
+        }
+        attempt = claim.attempt;
+      }
       const { data: emailLog, error: emailLogError } = await sb
         .from("email_logs")
         .insert({
@@ -273,14 +267,14 @@ export async function notifyTourCompleted(args: {
         .select("id")
         .single();
       if (emailLogError || !emailLog?.id) {
-        return {
-          ok: false,
-          status: 0,
-          error: `Journalisation email impossible : ${emailLogError?.message ?? "identifiant absent"}`,
-        };
+        const error = `Journalisation email impossible : ${emailLogError?.message ?? "identifiant absent"}`;
+        if (attempt !== null) {
+          await settleTourRecipient(sb, { inspectionId: args.inspectionId, recipient: to, attempt, status: "failed", providerId: null, error });
+        }
+        return { ok: false, status: 0, error };
       }
 
-      let result;
+      let result: R;
       try {
         result = await sendEmailWithAttachments({
           to,
@@ -292,14 +286,7 @@ export async function notifyTourCompleted(args: {
             recipient: to,
             mode,
             ...(attemptId ? { attemptId } : {}),
-            payload: payloadFingerprint([
-              subject,
-              html,
-              (attachments ?? []).map((a: Record<string, unknown>) => [
-                a["filename"],
-                typeof a["content"] === "string" ? a["content"].length : 0,
-              ]),
-            ]),
+            ...(attempt !== null ? { attempt } : {}),
           }),
         });
       } catch (e) {
@@ -310,13 +297,31 @@ export async function notifyTourCompleted(args: {
         };
       }
       const outcome = emailLogOutcome(result);
-      await sb.from("email_logs").update(outcome).eq("id", emailLog.id);
+      const claimOutcome = classifyProviderOutcome(result);
+      await sb
+        .from("email_logs")
+        .update(claimOutcome === "uncertain" && outcome.status === "failed"
+          ? { ...outcome, error_message: `Issue incertaine : ${outcome.error_message ?? ""}`.slice(0, 500) }
+          : outcome)
+        .eq("id", emailLog.id);
+      if (attempt !== null || claimOutcome === "sent") {
+        await settleTourRecipient(sb, {
+          inspectionId: args.inspectionId,
+          recipient: to,
+          attempt,
+          status: claimOutcome,
+          providerId: outcome.provider_id,
+          error: outcome.error_message,
+        });
+      }
       return acceptedProviderSend(result)
         ? result
         : { ...result, ok: false, error: outcome.error_message ?? "Envoi non confirmé" };
     }),
   );
-  const status = aggregateFrontOfficeResults(results);
+  const fresh = results.filter((r) => !r.already);
+  const status =
+    fresh.length === 0 ? "skipped" : aggregateFrontOfficeResults(results);
   const failed = results.filter((r) => !acceptedProviderSend(r));
 
   if (logId) {
@@ -326,17 +331,19 @@ export async function notifyTourCompleted(args: {
         status,
         error_message: failed.length
           ? (failed[0]?.error ?? "Erreur inconnue").slice(0, 500)
-          : pdfError
-            ? pdfError.slice(0, 500)
-            : null,
+          : status === "skipped"
+            ? "Notification déjà envoyée pour ce tour"
+            : pdfError
+              ? pdfError.slice(0, 500)
+              : null,
         photo_count: photoCount,
-        sent_at: status === "failed" ? null : new Date().toISOString(),
+        sent_at: status === "failed" || status === "skipped" ? null : new Date().toISOString(),
       })
       .eq("id", logId);
   }
 
-  if (failed.length === results.length) {
-    return { ok: false, error: failed[0]?.error ?? "Envoi impossible", recipients, photoCount };
+  if (failed.length) {
+    return { ok: false, error: failed.map((f) => f.error ?? "Envoi impossible").join(" · "), recipients, photoCount };
   }
   return { ok: true, recipients, photoCount };
 }

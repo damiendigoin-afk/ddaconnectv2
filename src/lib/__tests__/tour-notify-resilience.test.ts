@@ -64,6 +64,15 @@ function builder(table: string) {
 }
 
 const sb = {
+  rpc: async (fn: string) =>
+    fn === "claim_tour_notification"
+      ? {
+          data: state.alreadySent
+            ? { claimed: false, attempt: 1, status: "sent" }
+            : { claimed: true, attempt: 1, status: "reserved" },
+          error: null,
+        }
+      : { data: null, error: null },
   from: (table: string) => {
     if (table === "tour_notification_recipients") {
       const rows = { data: [{ email: "fo@test.fr", site_id: "site-1" }], error: null };

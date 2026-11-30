@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
 import { frontOfficeErrorMessage } from "@/lib/tour-notify-core";
@@ -10,7 +11,41 @@ import { uploadsFailed, uploadsPending } from "@/lib/upload-tracker";
  * exécutées côté serveur (le PDF complet est généré après synchronisation des
  * photos). Aucun message de succès n'est affiché sans confirmation réelle.
  */
-export async function finishTour(args: {
+// Verrou synchrone par tour, partagé par tous les boutons de clôture de l'appareil :
+// un double clic réutilise la clôture en cours au lieu d'en lancer une seconde.
+const inflight = new Map<string, Promise<boolean>>();
+const listeners = new Set<() => void>();
+const emit = () => listeners.forEach((l) => l());
+
+export function isTourFinishing(tourId: string): boolean {
+  return inflight.has(tourId);
+}
+
+/** État visible « Enregistrement et envoi en cours » pour les boutons de clôture. */
+export function useTourFinishing(tourId: string): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => inflight.has(tourId),
+    () => false,
+  );
+}
+
+export function finishTour(args: Parameters<typeof runFinishTour>[0]): Promise<boolean> {
+  const current = inflight.get(args.tourId);
+  if (current) return current;
+  const p = runFinishTour(args).finally(() => {
+    inflight.delete(args.tourId);
+    emit();
+  });
+  inflight.set(args.tourId, p);
+  emit();
+  return p;
+}
+
+async function runFinishTour(args: {
   tourId: string;
   userId: string;
   userName: string;

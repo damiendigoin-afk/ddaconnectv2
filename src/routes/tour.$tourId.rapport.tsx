@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Archive, ArchiveRestore, Copy, ExternalLink, FileDown, Mail, MessageSquareText, Pencil, Send, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -378,6 +378,8 @@ const NOTIF_LABEL: Record<string, string> = {
 function FrontOfficeBlock({ tourId, isManager }: { tourId: string; isManager: boolean }) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
+  // Verrou synchrone : un double clic ne lance jamais deux renvois.
+  const resendLock = useRef(false);
   const [lastError, setLastError] = useState("");
   const notifs = useQuery({
     queryKey: ["tour-notifications", tourId],
@@ -394,11 +396,13 @@ function FrontOfficeBlock({ tourId, isManager }: { tourId: string; isManager: bo
   });
 
   const resend = async () => {
+    if (resendLock.current) return;
+    resendLock.current = true;
     setBusy(true);
     setLastError("");
     try {
       const res = await notifyTourFrontOffice({
-        data: { inspectionId: tourId, origin: window.location.origin },
+        data: { inspectionId: tourId, origin: window.location.origin, requestId: crypto.randomUUID() },
       });
       if (res.ok) {
         toast.success(`Notification renvoyée (${res.recipients.length} destinataire(s))`);
@@ -414,6 +418,7 @@ function FrontOfficeBlock({ tourId, isManager }: { tourId: string; isManager: bo
       setLastError(msg);
       toast.error(msg);
     } finally {
+      resendLock.current = false;
       setBusy(false);
     }
   };

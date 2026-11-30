@@ -8,6 +8,8 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 const input = z.object({
   inspectionId: z.string().uuid(),
   origin: z.string().url(),
+  /** Identifiant d'un clic de renvoi : une même demande rejouée n'envoie pas deux fois. */
+  requestId: z.string().uuid().optional(),
 });
 
 /** Notifie le Front Office de la clôture d'un Tour Véhicule (PDF joint). */
@@ -23,7 +25,12 @@ export const notifyTourFrontOffice = createServerFn({ method: "POST" })
         "tour",
       );
       const { notifyTourCompleted } = await import("./tour-notify.server");
-      const res = await notifyTourCompleted({ ...data, mode: "manual" });
+      const res = await notifyTourCompleted({
+        inspectionId: data.inspectionId,
+        origin: data.origin,
+        mode: "manual",
+        ...(data.requestId ? { requestId: data.requestId } : {}),
+      });
       return {
         ok: res.ok,
         error: res.ok ? "" : (res.error ?? "Envoi impossible (raison inconnue)"),

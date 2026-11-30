@@ -30,7 +30,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
 import { useSite } from "@/lib/site-context";
 import { uploadPhoto } from "@/lib/photo";
-import { finishTour } from "@/lib/tour-finish";
+import { finishTour, useTourFinishing } from "@/lib/tour-finish";
 import { markTourModified } from "@/lib/tour-admin";
 import { parseTireReference } from "@/lib/tires";
 import { useUploadState } from "@/lib/upload-tracker";
@@ -473,6 +473,7 @@ function Guided(props: SharedProps) {
     return out;
   }, [points.data, mileage, axleConfirmed]);
 
+  const finishing = useTourFinishing(props.tourId);
   async function finish(opts?: { withoutTireSize?: boolean }) {
     if (!user) return;
     if (props.editingCompleted) {
@@ -732,6 +733,7 @@ function Guided(props: SharedProps) {
                   </button>
                   <button
                     onClick={() => void finish({ withoutTireSize: true })}
+                    disabled={finishing}
                     className="rounded-lg border-2 border-status-defect px-3 py-3 text-xs font-extrabold uppercase text-status-defect"
                   >
                     Clôturer quand même sans dimension
@@ -751,10 +753,13 @@ function Guided(props: SharedProps) {
                 }
                 void finish();
               }}
-              disabled={blockClose}
+              disabled={blockClose || finishing}
+              aria-busy={finishing}
               className="rounded-xl bg-brand px-4 py-5 text-lg font-extrabold uppercase text-brand-foreground disabled:opacity-50"
             >
-              {props.editingCompleted ? "Enregistrer les modifications" : "Valider et terminer le tour"}
+              {finishing
+                ? "Enregistrement et envoi en cours…"
+                : props.editingCompleted ? "Enregistrer les modifications" : "Valider et terminer le tour"}
             </button>
           </div>
         </div>
@@ -997,6 +1002,7 @@ function Free(props: SharedProps) {
   const freeUploads = useUploadState();
   const freeBlockClose = freeUploads.pending > 0 || freeUploads.failed.length > 0;
 
+  const finishing = useTourFinishing(props.tourId);
   async function finish(opts?: { withoutTireSize?: boolean }) {
     if (!user) return;
     if (props.editingCompleted) {
@@ -1087,10 +1093,11 @@ function Free(props: SharedProps) {
         </p>
         <button
           onClick={() => void finish()}
-          disabled={freeBlockClose}
+          disabled={freeBlockClose || finishing}
+          aria-busy={finishing}
           className="w-full rounded-xl bg-primary px-4 py-5 text-lg font-extrabold uppercase text-primary-foreground disabled:opacity-50"
         >
-          Terminer le tour
+          {finishing ? "Enregistrement et envoi en cours…" : "Terminer le tour"}
         </button>
       </div>
     </AppShell>

@@ -8003,6 +8003,50 @@ export type Database = {
         }
         Relationships: []
       }
+      tour_notification_claims: {
+        Row: {
+          attempt: number
+          created_at: string
+          error_message: string | null
+          id: string
+          inspection_id: string
+          provider_id: string | null
+          recipient: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          attempt?: number
+          created_at?: string
+          error_message?: string | null
+          id?: string
+          inspection_id: string
+          provider_id?: string | null
+          recipient: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          attempt?: number
+          created_at?: string
+          error_message?: string | null
+          id?: string
+          inspection_id?: string
+          provider_id?: string | null
+          recipient?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tour_notification_claims_inspection_id_fkey"
+            columns: ["inspection_id"]
+            isOneToOne: false
+            referencedRelation: "vehicle_inspections"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       tour_notification_recipients: {
         Row: {
           active: boolean
@@ -9934,6 +9978,10 @@ export type Database = {
         Args: { _delivery: string }
         Returns: boolean
       }
+      claim_tour_notification: {
+        Args: { _inspection: string; _recipient: string }
+        Returns: Json
+      }
       complete_winmotor_dossier_extras: {
         Args: { _data: Json; _or: string }
         Returns: undefined
@@ -10138,6 +10186,17 @@ export type Database = {
       resume_or_work: {
         Args: { _or: string; _site: string; _user_name: string }
         Returns: Json
+      }
+      settle_tour_notification: {
+        Args: {
+          _attempt: number
+          _error: string
+          _inspection: string
+          _provider_id: string
+          _recipient: string
+          _status: string
+        }
+        Returns: undefined
       }
       show_limit: { Args: never; Returns: number }
       show_trgm: { Args: { "": string }; Returns: string[] }

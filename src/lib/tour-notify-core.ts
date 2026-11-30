@@ -40,10 +40,13 @@ export function frontOfficeIdempotencyKey(args: {
   recipient: string;
   mode: "automatic" | "manual";
   attemptId?: string;
+  /** Numéro de réservation automatique : clé stable pour une même réservation. */
+  attempt?: number;
   payload?: string;
 }): string {
   let key = `tour-fo-${args.mode}-${args.inspectionId}-${stableRecipientToken(args.recipient)}`;
   if (args.mode === "manual" && args.attemptId) key += `-${args.attemptId}`;
+  if (args.mode === "automatic" && args.attempt) key += `-a${args.attempt}`;
   if (args.payload) key += `-${args.payload}`;
   return key;
 }
@@ -91,4 +94,30 @@ export function assertUsablePdf(base64: string): void {
   if (!base64 || base64.length < 100 || !base64.startsWith("JVBERi0")) {
     throw new Error("Le PDF du compte-rendu est vide ou invalide");
   }
+}
+
+export type ClaimOutcome = "sent" | "failed" | "uncertain";
+
+/**
+ * Issue durable d'un envoi réservé :
+ * - "sent" : accepté avec identifiant fournisseur ;
+ * - "failed" : refus certain (4xx hors 409) — une nouvelle réservation est permise ;
+ * - "uncertain" : 409, 5xx, réseau, réponse sans identifiant — jamais renvoyé automatiquement.
+ */
+export function classifyProviderOutcome(result: ProviderSendResult & { status?: number | undefined }): ClaimOutcome {
+  if (acceptedProviderSend(result)) return "sent";
+  const st = Number(result.status ?? 0);
+  if (st >= 400 && st < 500 && st !== 409) return "failed";
+  if (st === 0 && /not configured/i.test(result.error ?? "")) return "failed";
+  return "uncertain";
+}
+
+export type ClaimResult = { claimed: boolean; attempt: number; status: string };
+
+/** Message honnête pour un destinataire non réservé (jamais présenté comme un succès sauf "sent"). */
+export function unclaimedMessage(status: string): string {
+  if (status === "sent") return "déjà notifié";
+  if (status === "reserved") return "envoi déjà en cours depuis une autre demande";
+  if (status === "uncertain") return "issue d'un envoi précédent incertaine — vérifier avant tout renvoi manuel";
+  return "réservation impossible — aucun envoi";
 }

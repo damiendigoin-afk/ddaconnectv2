@@ -1,5 +1,11 @@
 import { brandedEmail, emailButton, sendEmail } from "./email.server";
-import { frontOfficeIdempotencyKey, payloadFingerprint, normalizeFrontOfficeRecipients } from "./tour-notify-core";
+import {
+  classifyProviderOutcome,
+  frontOfficeIdempotencyKey,
+  normalizeFrontOfficeRecipients,
+  unclaimedMessage,
+} from "./tour-notify-core";
+import { claimTourRecipient, settleTourRecipient } from "./tour-notify-claim.server";
 
 type Row = Record<string, unknown>;
 
@@ -12,13 +18,17 @@ type Row = Record<string, unknown>;
  * service d'envoi, même clé d'idempotence — donc aucun doublon possible si le
  * service complet avait déjà envoyé le message. Seule la pièce jointe manque.
  */
+// Chargement unique du client serveur (évite des imports concurrents divergents).
+let adminModule: Promise<typeof import("@/integrations/supabase/client.server")> | undefined;
+const loadAdmin = () => (adminModule ??= import("@/integrations/supabase/client.server"));
+
 export async function sendTourFallbackNotice(args: {
   inspectionId: string;
   origin: string;
   logId: string | null;
   reason: string;
 }): Promise<{ ok: boolean; recipients: string[]; error: string }> {
-  const { supabaseAdmin: sb } = await import("@/integrations/supabase/client.server");
+  const sb = (await loadAdmin()).supabaseAdmin;
 
   const { data: insp } = await sb
     .from("vehicle_inspections")
@@ -56,8 +66,14 @@ export async function sendTourFallbackNotice(args: {
     { preview: `Tour terminé – ${plate}` },
   );
 
-  const outcomes = await Promise.all(
+  // Même réservation atomique que le service complet : jamais deux envois
+  // automatiques pour un même tour et destinataire.
+  const outcomes: Array<{ accepted: boolean; already: boolean; error: string }> = await Promise.all(
     recipients.map(async (to) => {
+      const claim = await claimTourRecipient(sb, args.inspectionId, to);
+      if (!claim.claimed) {
+        return { accepted: claim.status === "sent", already: claim.status === "sent", error: `${to} : ${unclaimedMessage(claim.status)}` };
+      }
       const { data: log } = await sb
         .from("email_logs")
         .insert({
@@ -69,7 +85,7 @@ export async function sendTourFallbackNotice(args: {
         })
         .select("id")
         .single();
-      let res;
+      let res: { ok: boolean; status?: number | undefined; id?: string | undefined; error?: string | undefined };
       try {
         res = await sendEmail({
           to,
@@ -79,29 +95,41 @@ export async function sendTourFallbackNotice(args: {
             inspectionId: args.inspectionId,
             recipient: to,
             mode: "automatic",
-            payload: payloadFingerprint([subject, html]),
+            attempt: claim.attempt,
           }),
         });
       } catch (e) {
         res = { ok: false, status: 0, error: e instanceof Error ? e.message : String(e) };
       }
-      const accepted = res.ok === true && typeof res.id === "string" && res.id.trim().length > 0;
+      const outcome = classifyProviderOutcome(res);
+      const accepted = outcome === "sent";
+      const error = accepted ? null : `${outcome === "uncertain" ? "Issue incertaine : " : ""}${res.error ?? "Envoi non confirmé"}`.slice(0, 500);
       if (log?.id) {
         await sb
           .from("email_logs")
           .update({
             status: accepted ? "sent" : "failed",
             provider_id: accepted ? (res.id ?? null) : null,
-            error_message: accepted ? null : (res.error ?? "Envoi non confirmé").slice(0, 500),
+            error_message: error,
           })
           .eq("id", log.id);
       }
-      return accepted;
+      await settleTourRecipient(sb, {
+        inspectionId: args.inspectionId,
+        recipient: to,
+        attempt: claim.attempt,
+        status: outcome,
+        providerId: accepted ? (res.id ?? null) : null,
+        error,
+      });
+      return { accepted, already: false, error: error ?? "" };
     }),
   );
 
-  const accepted = outcomes.filter(Boolean).length;
-  const status = accepted === outcomes.length ? "sent" : accepted > 0 ? "partial" : "failed";
+  const accepted = outcomes.filter((o) => o.accepted).length;
+  const status =
+    outcomes.every((o) => o.already) ? "skipped" : accepted === outcomes.length ? "sent" : accepted > 0 ? "partial" : "failed";
+  const firstError = outcomes.find((o) => !o.accepted)?.error ?? "";
   if (args.logId) {
     await sb
       .from("tour_notifications")
@@ -113,8 +141,8 @@ export async function sendTourFallbackNotice(args: {
       .eq("id", args.logId);
   }
   return {
-    ok: accepted > 0,
+    ok: accepted === outcomes.length,
     recipients,
-    error: accepted > 0 ? "" : "Envoi de secours refusé par le fournisseur",
+    error: accepted === outcomes.length ? "" : firstError || "Envoi de secours non confirmé",
   };
 }
