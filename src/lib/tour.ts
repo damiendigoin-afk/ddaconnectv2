@@ -81,27 +81,31 @@ export async function saveMileage(opts: {
   mediaId?: string | null;
   previous?: number | null;
 }) {
-  await supabase.from("mileage_history").insert({
-    vehicle_id: opts.vehicleId,
-    inspection_id: opts.inspectionId ?? null,
-    mileage: opts.mileage,
-    source: opts.inspectionId ? "tour_vehicule" : "mise_a_jour",
-    media_id: opts.mediaId ?? null,
-  });
+  // Chaque écriture est vérifiée : une erreur Supabase (pas seulement une coupure
+  // réseau) fait échouer l'enregistrement — jamais de faux succès. Le tour est
+  // écrit en premier ; l'historique vient après, pour qu'un réessai ne le double pas.
+  const fail = (step: string, error: { message?: string } | null) => {
+    if (error) throw new Error(`mileage_${step}: ${error.message ?? "erreur"}`);
+  };
   if (opts.inspectionId) {
-    await supabase
+    const { data: row, error: inspErr } = await supabase
       .from("vehicle_inspections")
       .update({ mileage: opts.mileage })
-      .eq("id", opts.inspectionId);
+      .eq("id", opts.inspectionId)
+      .select("id")
+      .maybeSingle();
+    fail("inspection", inspErr);
+    if (!row) throw new Error("mileage_inspection: tour introuvable ou non modifiable");
     // Cohérence rapport : le point de contrôle kilométrage suit toujours la valeur retenue.
-    const { data: point } = await supabase
+    const { data: point, error: pointErr } = await supabase
       .from("inspection_points")
       .select("id, status")
       .eq("inspection_id", opts.inspectionId)
       .eq("point_key", "kilometrage")
       .maybeSingle();
+    fail("point", pointErr);
     if (point?.id) {
-      await supabase
+      const { error } = await supabase
         .from("inspection_points")
         .update({
           status: point.status && point.status !== "unset" ? point.status : "ok",
@@ -110,20 +114,31 @@ export async function saveMileage(opts: {
           updated_at: new Date().toISOString(),
         })
         .eq("id", point.id);
+      fail("point", error);
     }
   }
 
-  await supabase
+  const { error: vehErr } = await supabase
     .from("vehicles")
     .update({ last_mileage: opts.mileage, last_mileage_at: new Date().toISOString() })
     .eq("id", opts.vehicleId);
-  await supabase.from("dms_update_proposals").insert({
+  fail("vehicle", vehErr);
+  const { error: histErr } = await supabase.from("mileage_history").insert({
+    vehicle_id: opts.vehicleId,
+    inspection_id: opts.inspectionId ?? null,
+    mileage: opts.mileage,
+    source: opts.inspectionId ? "tour_vehicule" : "mise_a_jour",
+    media_id: opts.mediaId ?? null,
+  });
+  fail("history", histErr);
+  const { error: dmsErr } = await supabase.from("dms_update_proposals").insert({
     vehicle_id: opts.vehicleId,
     inspection_id: opts.inspectionId ?? null,
     field: "kilometrage",
     old_value: opts.previous != null ? String(opts.previous) : null,
     new_value: String(opts.mileage),
   });
+  fail("dms", dmsErr);
 }
 
 export function fileToDataUrl(file: Blob): Promise<string> {

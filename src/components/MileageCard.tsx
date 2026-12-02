@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { localDocText } from "@/lib/doc-text.browser";
 import { Camera, Loader2, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
@@ -14,6 +14,96 @@ import {
   runStep,
   type MileageStep,
 } from "@/lib/mileage-capture";
+import { MileageAutosave, type MileageSaveState } from "@/lib/mileage-autosave";
+
+/** Posé par la carte : l'écran du tour l'attend avant de quitter la zone. */
+export type MileageFlushRef = MutableRefObject<(() => Promise<boolean>) | null>;
+
+function confirmLowerMileage(km: number, previous: number): boolean {
+  return window.confirm(
+    `Attention : ${km.toLocaleString("fr-FR")} km est inférieur au dernier kilométrage connu (${previous.toLocaleString("fr-FR")} km). Confirmer quand même ?`,
+  );
+}
+
+/**
+ * Saisie manuelle = enregistrement automatique (pause de frappe, sortie du
+ * champ, ou attente avant navigation via flushRef). Actif uniquement dans un
+ * tour (inspectionId) ; hors tour, seul le bouton enregistre.
+ */
+function useMileageAutosave(opts: {
+  vehicleId: string;
+  inspectionId?: string | undefined;
+  previous: number | null;
+  initial: number | null;
+  mediaId: () => string | null;
+  onSaved: (km: number) => void;
+  flushRef?: MileageFlushRef | undefined;
+}) {
+  const [state, setState] = useState<MileageSaveState>({ kind: "idle" });
+  const live = useRef(opts);
+  live.current = opts;
+  const ctrl = useRef<MileageAutosave | null>(null);
+  if (!ctrl.current) {
+    ctrl.current = new MileageAutosave({
+      previous: opts.previous,
+      initial: opts.initial,
+      auto: Boolean(opts.inspectionId),
+      confirmLower: confirmLowerMileage,
+      onState: setState,
+      onSaved: (km) => live.current.onSaved(km),
+      save: async (km) => {
+        const o = live.current;
+        const saved = await runStep("save", () =>
+          saveMileage({
+            vehicleId: o.vehicleId,
+            inspectionId: o.inspectionId ?? null,
+            mileage: km,
+            mediaId: o.mediaId(),
+            previous: o.previous,
+          }),
+        );
+        if (!saved.ok) throw new Error("mileage_save_failed");
+      },
+    });
+  }
+  const c = ctrl.current;
+  const flushRef = opts.flushRef;
+  useEffect(() => {
+    const flush = () => c.flush();
+    c.attach();
+    if (flushRef) flushRef.current = flush;
+    return () => {
+      if (flushRef && flushRef.current === flush) flushRef.current = null;
+      c.dispose();
+    };
+  }, [c, flushRef]);
+  return { ctrl: c, state };
+}
+
+function MileageSaveStatus({ state }: { state: MileageSaveState }) {
+  if (state.kind === "idle") return null;
+  const bad = state.kind === "error" || state.kind === "invalid";
+  const text =
+    state.kind === "pending" || state.kind === "saving"
+      ? "Enregistrement…"
+      : state.kind === "saved"
+        ? `Enregistré : ${state.km.toLocaleString("fr-FR")} km`
+        : state.kind === "needs_confirm"
+          ? `Inférieur au dernier kilométrage connu (${state.previous.toLocaleString("fr-FR")} km) : non enregistré, appuyez sur « Confirmer le kilométrage ».`
+          : state.kind === "invalid"
+            ? "Kilométrage invalide : non enregistré."
+            : "Kilométrage non enregistré. Réessayez avec « Confirmer le kilométrage ».";
+  return (
+    <p
+      role={bad ? "alert" : "status"}
+      aria-live="polite"
+      className={`flex items-center gap-2 text-sm font-semibold ${bad || state.kind === "needs_confirm" ? "text-destructive" : "text-muted-foreground"}`}
+    >
+      {state.kind === "saving" ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
+      {text}
+    </p>
+  );
+}
 
 /**
  * Repli fonctionnel : si l'affichage de la carte kilométrage est interrompu,
@@ -26,35 +116,30 @@ export function MileageManualFallback({
   previous,
   onSaved,
   onRetry,
+  flushRef,
 }: {
   vehicleId: string;
   inspectionId?: string | undefined;
   previous: number | null;
   onSaved: (value: number) => void;
   onRetry: () => void;
+  flushRef?: MileageFlushRef | undefined;
 }) {
   const [value, setValue] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { ctrl, state } = useMileageAutosave({
+    vehicleId,
+    inspectionId,
+    previous,
+    initial: null,
+    mediaId: () => null,
+    onSaved,
+    flushRef,
+  });
+  const saving = state.kind === "saving";
 
   async function submit() {
-    const km = parseMileageInput(value);
-    if (!km) {
-      setError("Kilométrage invalide.");
-      return;
-    }
-    setSaving(true);
-    const saved = await runStep("save", () =>
-      saveMileage({ vehicleId, inspectionId: inspectionId ?? null, mileage: km, mediaId: null, previous }),
-    );
-    setSaving(false);
-    if (!saved.ok) {
-      setError("Kilométrage non enregistré. Réessayez.");
-      return;
-    }
-    setError(null);
-    onSaved(km);
-    toast.success("Kilométrage enregistré");
+    if (saving) return;
+    if (await ctrl.confirm()) toast.success("Kilométrage enregistré");
   }
 
   return (
@@ -70,13 +155,18 @@ export function MileageManualFallback({
           pattern="[0-9]*"
           aria-label="Kilométrage compteur"
           value={value}
-          onChange={(e) => setValue(e.target.value.replace(/\D/g, ""))}
+          onChange={(e) => {
+            const next = e.target.value.replace(/\D/g, "");
+            setValue(next);
+            ctrl.setManual(next);
+          }}
+          onBlur={() => ctrl.blur()}
           placeholder="Kilométrage relevé"
           className="flex-1 rounded-lg border-2 border-border px-3 py-3 text-xl font-bold outline-none focus:border-brand"
         />
         <span className="font-bold">km</span>
       </div>
-      {error ? <p className="text-sm font-semibold text-destructive">{error}</p> : null}
+      <MileageSaveStatus state={state} />
       <button
         type="button"
         onClick={() => void submit()}
@@ -105,6 +195,7 @@ export function MileageCard({
   current,
   onSaved,
   title,
+  flushRef,
 }: {
   inspectionId?: string | undefined;
   pointId?: string | undefined;
@@ -113,17 +204,29 @@ export function MileageCard({
   previous: number | null;
   current: number | null;
   onSaved: (value: number) => void;
+  flushRef?: MileageFlushRef | undefined;
 }) {
   // §36 — aucune valeur arbitraire préremplie : le champ part vide tant que rien n'est saisi.
   const [value, setValue] = useState(current ? String(current) : "");
   const [detected, setDetected] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState<{ step: MileageStep; message: string } | null>(null);
   const [lastMediaId, setLastMediaId] = useState<string | null>(null);
   const pendingFile = useRef<Blob | null>(null);
   const camRef = useRef<HTMLInputElement>(null);
   const fieldRef = useRef<HTMLInputElement>(null);
+  const mediaRef = useRef<string | null>(null);
+  mediaRef.current = lastMediaId;
+  const { ctrl, state } = useMileageAutosave({
+    vehicleId,
+    inspectionId,
+    previous,
+    initial: current,
+    mediaId: () => mediaRef.current,
+    onSaved,
+    flushRef,
+  });
+  const saving = state.kind === "saving";
 
   // §35 — à l'ouverture, le curseur se place dans le champ (clavier numérique).
   useEffect(() => {
@@ -245,6 +348,7 @@ export function MileageCard({
     if (km) {
       setDetected(km);
       setValue(String(km));
+      ctrl.setDetected(String(km));
       return;
     }
     setLocalError({
@@ -262,35 +366,7 @@ export function MileageCard({
 
   async function confirm() {
     if (saving) return;
-    const km = parseMileageInput(value);
-    if (!km) {
-      toast.error("Kilométrage invalide");
-      return;
-    }
-    if (previous != null && km < previous) {
-      const ok = window.confirm(
-        `Attention : ${km.toLocaleString("fr-FR")} km est inférieur au dernier kilométrage connu (${previous.toLocaleString("fr-FR")} km). Confirmer quand même ?`,
-      );
-      if (!ok) return;
-    }
-    setSaving(true);
-    const saved = await runStep("save", () =>
-      saveMileage({
-        vehicleId,
-        inspectionId: inspectionId ?? null,
-        mileage: km,
-        mediaId: lastMediaId,
-        previous,
-      }),
-    );
-    setSaving(false);
-    if (!saved.ok) {
-      setLocalError({ step: "save", message: "Kilométrage non enregistré. Réessayez." });
-      return;
-    }
-    setLocalError(null);
-    onSaved(km);
-    toast.success("Kilométrage enregistré");
+    if (await ctrl.confirm()) toast.success("Kilométrage enregistré");
   }
 
   return (
@@ -349,12 +425,18 @@ export function MileageCard({
           pattern="[0-9]*"
           aria-label="Kilométrage compteur"
           value={value}
-          onChange={(e) => setValue(e.target.value.replace(/\D/g, ""))}
+          onChange={(e) => {
+            const next = e.target.value.replace(/\D/g, "");
+            setValue(next);
+            ctrl.setManual(next);
+          }}
+          onBlur={() => ctrl.blur()}
           placeholder="Kilométrage relevé"
           className="flex-1 rounded-lg border-2 border-border px-3 py-3 text-xl font-bold outline-none focus:border-brand"
         />
         <span className="font-bold">km</span>
       </div>
+      <MileageSaveStatus state={state} />
       <button
         type="button"
         onClick={() => void confirm()}

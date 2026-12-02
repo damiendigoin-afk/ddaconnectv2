@@ -1,7 +1,7 @@
 import { formatMeasure, normalizeMeasureValue } from "@/lib/measure";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { firstValidCtDate, isCtConfirmed } from "@/lib/ct";
 import { Camera, ChevronLeft, ChevronRight, Loader2, LogOut, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -251,6 +251,10 @@ function Guided(props: SharedProps) {
     Math.min(Math.max(1, Number(props.zoneIndex) || 1), GUIDED_ZONES.length),
   );
   const [mileage, setMileage] = useState(props.mileage);
+  // Kilométrage saisi à la main : toute sortie de zone / clôture attend son
+  // enregistrement ; false = échec ou validation refusée, on reste sur place.
+  const mileageFlush = useRef<(() => Promise<boolean>) | null>(null);
+  const mileageSettled = async () => (mileageFlush.current ? mileageFlush.current() : true);
   const [showSummary, setShowSummary] = useState(false);
   const analyzeTires = useServerFn(analyzeTourTires);
   const [analysisOpen, setAnalysisOpen] = useState(false);
@@ -375,7 +379,7 @@ function Guided(props: SharedProps) {
     await points.refetch();
     setPressureAsk(null);
     if (next?.kind === "goto") void goto(next.position, true);
-    else if (next) runGlobalTireAnalysis(true);
+    else if (next) void runGlobalTireAnalysis(true);
   }
   function guardLeave(next: { kind: "goto"; position: number } | { kind: "finish" }): boolean {
     if (ctConfirmed && unansweredTires.length) { setPressureAsk(next); return false; }
@@ -390,7 +394,7 @@ function Guided(props: SharedProps) {
     setPendingNav(null);
     setCtGate(0);
     if (next.kind === "goto") void goto(next.position, true);
-    else runGlobalTireAnalysis(true);
+    else void runGlobalTireAnalysis(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctConfirmed, pendingNav]);
 
@@ -398,6 +402,7 @@ function Guided(props: SharedProps) {
     const target = zones[nextPosition - 1];
     if (!target) return;
     if (target.index === current.index) return;
+    if (!(await mileageSettled())) return;
     if (!skipGuard && nextPosition > position && !guardLeave({ kind: "goto", position: nextPosition })) return;
     setCtGate(0);
     setPendingNav(null);
@@ -470,6 +475,7 @@ function Guided(props: SharedProps) {
   const finishing = useTourFinishing(props.tourId);
   async function finish(opts?: { withoutTireSize?: boolean }) {
     if (!user) return;
+    if (!(await mileageSettled())) return;
     if (props.editingCompleted) {
       // Modification d'un tour déjà clôturé : on ne rejoue pas la clôture.
       try {
@@ -496,7 +502,8 @@ function Guided(props: SharedProps) {
     navigate({ to: "/tour/$tourId/rapport", params: { tourId: props.tourId }, replace: true });
   }
 
-  function runGlobalTireAnalysis(skipGuard = false) {
+  async function runGlobalTireAnalysis(skipGuard = false) {
+    if (!(await mileageSettled())) return;
     if (!skipGuard && !guardLeave({ kind: "finish" })) return;
     setAnalysisOpen(true);
   }
@@ -823,6 +830,7 @@ function Guided(props: SharedProps) {
           if (def?.special === "mileage") {
             const onSaved = (v: number) => {
               setMileage(v);
+              for (const key of ["points", "report", "tour"]) void qc.invalidateQueries({ queryKey: [key, props.tourId] });
               void supabase
                 .from("inspection_points")
                 .update({ status: "ok", measure_value: String(v), measure_unit: "km" })
@@ -839,6 +847,7 @@ function Guided(props: SharedProps) {
                     previous={props.lastMileage}
                     onSaved={onSaved}
                     onRetry={reset}
+                    flushRef={mileageFlush}
                   />
                 )}
               >
@@ -849,6 +858,7 @@ function Guided(props: SharedProps) {
                   previous={props.lastMileage}
                   current={mileage}
                   onSaved={onSaved}
+                  flushRef={mileageFlush}
                 />
               </LocalErrorBoundary>
             );
