@@ -105,7 +105,7 @@ export async function saveMileage(opts: {
       .maybeSingle();
     fail("point", pointErr);
     if (point?.id) {
-      const { error } = await supabase
+      const { data: pointRow, error } = await supabase
         .from("inspection_points")
         .update({
           status: point.status && point.status !== "unset" ? point.status : "ok",
@@ -113,16 +113,23 @@ export async function saveMileage(opts: {
           measure_unit: "km",
           updated_at: new Date().toISOString(),
         })
-        .eq("id", point.id);
+        .eq("id", point.id)
+        .select("id")
+        .maybeSingle();
       fail("point", error);
+      // Un refus RLS renvoie zéro ligne sans erreur : ce n'est pas un succès.
+      if (!pointRow) throw new Error("mileage_point: point kilométrage non modifié");
     }
   }
 
-  const { error: vehErr } = await supabase
+  const { data: vehRow, error: vehErr } = await supabase
     .from("vehicles")
     .update({ last_mileage: opts.mileage, last_mileage_at: new Date().toISOString() })
-    .eq("id", opts.vehicleId);
+    .eq("id", opts.vehicleId)
+    .select("id")
+    .maybeSingle();
   fail("vehicle", vehErr);
+  if (!vehRow) throw new Error("mileage_vehicle: fiche véhicule non modifiée");
   const { error: histErr } = await supabase.from("mileage_history").insert({
     vehicle_id: opts.vehicleId,
     inspection_id: opts.inspectionId ?? null,

@@ -7,20 +7,28 @@ type Res = { data?: unknown; error: { message: string } | null };
 const db = vi.hoisted(() => ({
   calls: [] as string[],
   fail: null as string | null,
-  noInspectionRow: false,
+  /** Écritures « table.op » qui ne touchent aucune ligne (refus RLS sans erreur). */
+  empty: [] as string[],
+  /** Si posé, la première écriture du tour attend cette promesse. */
+  gate: null as Promise<void> | null,
 }));
 vi.mock("@/integrations/supabase/client", () => {
   const result = (table: string, op: string): Res => {
     db.calls.push(`${table}.${op}`);
     if (db.fail === `${table}.${op}`) return { data: null, error: { message: "permission denied" } };
-    if (table === "vehicle_inspections") return { data: db.noInspectionRow ? null : { id: "tour" }, error: null };
+    if (db.empty.includes(`${table}.${op}`)) return { data: null, error: null };
     if (table === "inspection_points" && op === "select") return { data: { id: "pt", status: "unset" }, error: null };
+    if (op === "update") return { data: { id: "row" }, error: null };
     return { data: null, error: null };
   };
   const chain = (table: string, op: string) => {
     const c: Record<string, unknown> = {};
     for (const m of ["eq", "select"]) c[m] = () => c;
-    c["maybeSingle"] = () => Promise.resolve(result(table, op));
+    c["maybeSingle"] = async () => {
+      const r = result(table, op);
+      if (db.gate && table === "vehicle_inspections") await db.gate;
+      return r;
+    };
     c["then"] = (ok: (r: Res) => unknown, ko?: (e: unknown) => unknown) => Promise.resolve(result(table, op)).then(ok, ko);
     return c;
   };
@@ -67,7 +75,7 @@ const last = (s: MileageSaveState[]) => s[s.length - 1];
 
 beforeEach(() => {
   vi.useFakeTimers();
-  db.calls.length = 0; db.fail = null; db.noInspectionRow = false;
+  db.calls.length = 0; db.fail = null; db.empty = []; db.gate = null;
   mocks.toastOk.mockClear();
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -182,9 +190,19 @@ describe("saveMileage : erreurs Supabase réelles", () => {
     },
   );
   it("tour non modifié (aucune ligne renvoyée) => échec avant toute autre écriture", async () => {
-    db.noInspectionRow = true;
+    db.empty = ["vehicle_inspections.update"];
     await expect(saveMileage(opts)).rejects.toThrow(/mileage_inspection/);
     expect(db.calls).toEqual(["vehicle_inspections.update"]);
+  });
+  it("point kilométrage non modifié (zéro ligne, sans erreur) => échec, rien d'écrit ensuite", async () => {
+    db.empty = ["inspection_points.update"];
+    await expect(saveMileage(opts)).rejects.toThrow(/mileage_point/);
+    expect(db.calls).toEqual(["vehicle_inspections.update", "inspection_points.select", "inspection_points.update"]);
+  });
+  it("fiche véhicule non modifiée (zéro ligne, sans erreur) => échec, pas d'historique", async () => {
+    db.empty = ["vehicles.update"];
+    await expect(saveMileage(opts)).rejects.toThrow(/mileage_vehicle/);
+    expect(db.calls).not.toContain("mileage_history.insert");
   });
 });
 
@@ -228,6 +246,21 @@ describe.each([["carte", false], ["repli manuel", true]])("écran du tour — %s
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(screen.getByText("Zone 2 — 121169 km")).toBeTruthy();
     expect(db.calls.filter((c) => c === "mileage_history.insert")).toHaveLength(1);
+  });
+
+  it("enregistrement lent : on reste sur la zone tant que la base n'a pas répondu, puis on avance", async () => {
+    const gate = deferred();
+    db.gate = gate.promise;
+    render(<Harness fallback={fallback} />);
+    type("121169");
+    fireEvent.click(screen.getByRole("button", { name: "Continuer" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(db.calls).toEqual(["vehicle_inspections.update"]);
+    expect(screen.queryByText(/Zone 2/)).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("Enregistrement…");
+    gate.resolve();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText("Zone 2 — 121169 km")).toBeTruthy();
   });
 
   it("erreur Supabase : on reste sur la zone, valeur conservée, erreur visible", async () => {

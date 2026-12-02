@@ -831,10 +831,6 @@ function Guided(props: SharedProps) {
             const onSaved = (v: number) => {
               setMileage(v);
               for (const key of ["points", "report", "tour"]) void qc.invalidateQueries({ queryKey: [key, props.tourId] });
-              void supabase
-                .from("inspection_points")
-                .update({ status: "ok", measure_value: String(v), measure_unit: "km" })
-                .eq("id", p.id);
             };
             return (
               <LocalErrorBoundary
