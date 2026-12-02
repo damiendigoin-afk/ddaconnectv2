@@ -15,6 +15,7 @@ import { PhotoManager } from "@/components/PhotoManager";
 import { PointCard, type PointRow } from "@/components/PointCard";
 import { TechnicalControlCard } from "@/components/TechnicalControlCard";
 import { TireLabelCard } from "@/components/TireLabelCard";
+import { TirePressureLeaveDialog } from "@/components/TirePressureLeaveDialog";
 import { TourTireCapture } from "@/components/TourTireCapture";
 import { TourTiresAnalysis, type TourTiresRun } from "@/components/TourTiresAnalysis";
 import { useServerFn } from "@tanstack/react-start";
@@ -22,7 +23,7 @@ import { analyzeTourTires } from "@/lib/tour-tire-analysis.functions";
 import { legacyTireAnalysis, TOUR_TIRE_KEYS, type TourTireKey } from "@/lib/tour-tire-analysis";
 import { buildTireCorrections, preloadTireEdit, type TireEditState, type TirePointLike } from "@/lib/tour-tire-correction";
 import { mergeTourTireAnalysis, tirePressureState } from "@/lib/tour-tire-pressure";
-import { pendingTirePressure, queueTirePressure, saveTourTirePressureChecked, updateTourTireAnalysis } from "@/lib/tour-tire-persistence";
+import { pendingTirePressure, updateTourTireAnalysis } from "@/lib/tour-tire-persistence";
 import type { TireStepResult } from "@/lib/tire-step";
 import type { TireLabelAi } from "@/lib/tire-types";
 import { StatusBadge, StatusPicker, type PointStatus } from "@/components/StatusPicker";
@@ -369,17 +370,10 @@ function Guided(props: SharedProps) {
     return tirePressureState((p as unknown as { tire_analysis?: unknown }).tire_analysis) === "unset";
   });
   const [pressureAsk, setPressureAsk] = useState<null | { kind: "goto"; position: number } | { kind: "finish" }>(null);
-  async function markUncheckedAndContinue() {
+  async function continueAfterPressure() {
     const next = pressureAsk;
-    for (const p of unansweredTires) {
-      try { await saveTourTirePressureChecked(p.id, false); }
-      catch (error) {
-        if (typeof navigator !== "undefined" && navigator.onLine === false) queueTirePressure(p.id, false);
-        else { console.error("tour_pressure_save", { wheel: p.point_key, error }); toast.error("Réponse pression non enregistrée. Réessayez."); return; }
-      }
-    }
-    setPressureAsk(null);
     await points.refetch();
+    setPressureAsk(null);
     if (next?.kind === "goto") void goto(next.position, true);
     else if (next) runGlobalTireAnalysis(true);
   }
@@ -818,16 +812,12 @@ function Guided(props: SharedProps) {
       <p className="mb-3 text-sm text-muted-foreground">{zoneDef.hint}</p>
 
       <div className="space-y-3">
-        {pressureAsk && unansweredTires.length ? (
-          <div role="alertdialog" aria-label="Pression non renseignée" className="space-y-2 rounded-xl border-4 border-status-watch bg-status-watch-soft p-4">
-            <p className="text-base font-extrabold">Pression non renseignée : {unansweredTires.map((p) => p.point_label).join(", ")}</p>
-            <p className="text-sm">Choisissez « Pression contrôlée » ou « Non contrôlée » ci-dessous, ou continuez en déclarant la pression non contrôlée.</p>
-            <div className="grid gap-2 sm:grid-cols-2">
-              <button type="button" onClick={() => void markUncheckedAndContinue()} className="min-h-12 rounded-xl border-2 border-foreground bg-foreground px-3 py-3 font-extrabold text-background">Non contrôlée — continuer</button>
-              <button type="button" onClick={() => setPressureAsk(null)} className="min-h-12 rounded-xl border-2 border-border bg-card px-3 py-3 font-bold">Revenir à la question</button>
-            </div>
-          </div>
-        ) : null}
+        <TirePressureLeaveDialog
+          open={pressureAsk !== null}
+          wheels={unansweredTires.map((p) => ({ id: p.id, point_key: p.point_key, point_label: p.point_label }))}
+          onContinue={continueAfterPressure}
+          onBack={() => setPressureAsk(null)}
+        />
         {zonePoints.map((p) => {
           const def = zoneDef.points.find((d) => d.key === p.point_key);
           if (def?.special === "mileage") {
