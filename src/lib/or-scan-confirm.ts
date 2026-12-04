@@ -5,7 +5,7 @@
  * réservée aux doutes plaque/client/marque-modèle.
  */
 import { assessOrScan, checkPlate, type OrScanData, type OrScanDoubt } from "./or-scan-validate";
-import { formatPlate } from "./plate";
+import { formatPlate, normalizePlate } from "./plate";
 import { isoDay, type IxellioCross, type VehicleSourceChoice } from "./vehicle-dates";
 import { normalizeVin, vinIssueMessage } from "./vin";
 
@@ -46,7 +46,7 @@ export function resolveOrConfirm(p: OrConfirmInput, s: OrConfirmState, today = n
     const t = f.group === "vehicle" ? vehicle : client;
     if (v) t[f.key] = f.numeric ? v.replace(/\D/g, "") : f.key === "plate" ? formatPlate(v) : v; else delete t[f.key];
   }
-  const plateEdited = String(vehicle["plate"] ?? "") !== String(p.data.vehicle["plate"] ?? "");
+  const plateEdited = normalizePlate(String(vehicle["plate"] ?? "")) !== normalizePlate(String(p.data.vehicle["plate"] ?? ""));
   if (checkPlate(vehicle["plate"], { orNumber: p.orNumber, account: client["account_number"] }) === "or_number") return { ok: false, error: "Ce numéro est le n° d'OR, pas une immatriculation." };
   // 1) Choix de source / arbitrage MEC.
   if (ix?.vinMismatch && !s.source) return { ok: false, error: "VIN différent entre le scan et Ixellio : choisissez la source à utiliser." };
