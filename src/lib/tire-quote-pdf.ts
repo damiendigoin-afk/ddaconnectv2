@@ -15,7 +15,7 @@ import { clientVisibleOffers, hiddenEntrySlots } from "@/lib/tire-quote-entry-vi
 import ddaRenaultLogo from "@/assets/dda-renault-logo.jpeg.asset.json";
 import { GROUP_LABEL, siteHeader, type Site } from "@/lib/sites";
 import { MOUNT_LABEL, type SevenOffer } from "@/lib/tires";
-import { discountNote, offerDiscount, offerPriceLines, unitSellTtc, UNIT_HT_LABEL } from "@/lib/tire-quote-display";
+import { discountNote, offerDiscountStatus, offerPriceLines, unitSellTtc, UNIT_HT_LABEL } from "@/lib/tire-quote-display";
 
 export type TireQuotePdfHeader = {
   site: Site | null;
@@ -323,7 +323,10 @@ export async function buildTireQuotePdf(
     return lines;
   };
   // Pied de carte : prix unitaire TTC ajouté ; badge remise + tarif de référence seulement si une remise existe.
-  const footerFor = (cells: { offer: SevenOffer | null }[]) => (cells.some((c) => c.offer && offerDiscount(c.offer)) ? 93 : 67);
+  const footerFor = (cells: { offer: SevenOffer | null }[]) => {
+    const kinds = cells.map((c) => (c.offer ? offerDiscountStatus(c.offer)?.kind : undefined));
+    return kinds.some((k) => k === "discount" || k === "none") ? 93 : kinds.includes("unavailable") ? 76 : 67;
+  };
   const drawCard = (o: SevenOffer | null, lines: ContentLine[], x: number, width: number, height: number,
     label: string, color: Rgb, icon: "sun" | "snow" | null, final: boolean) => {
     const top = y;
@@ -337,13 +340,15 @@ export async function buildTireQuotePdf(
     if (!final) return;
     if (o?.available) {
       const pl = offerPriceLines(o);
-      const discount = offerDiscount(o);
-      if (discount) {
-        const badgeW = bold.widthOfTextAtSize(discount.label, 8) + 10;
+      const status = offerDiscountStatus(o);
+      if (status?.kind === "discount") {
+        const badgeW = bold.widthOfTextAtSize(status.label, 8) + 10;
         page.drawRectangle({ x: x + 12, y: bottom + 77, width: badgeW, height: 13, color: YELLOW });
-        draw(page, discount.label, x + 17, bottom + 80.5, { font: bold, size: 8 });
-        draw(page, `Tarif de référence ${euro(discount.referenceTtc)} TTC / pneu`, x + 12, bottom + 67, { font: regular, size: 7.5, color: GREY });
-      }
+        draw(page, status.label, x + 17, bottom + 80.5, { font: bold, size: 8 });
+      } else if (status?.kind === "none") draw(page, status.label, x + 12, bottom + 79, { font: regular, size: 7.5, color: GREY });
+      if (status && status.kind !== "unavailable")
+        draw(page, `Tarif de référence ${euro(status.referenceTtc)} TTC / pneu`, x + 12, bottom + 67, { font: regular, size: 7.5, color: GREY });
+      else if (status) draw(page, status.label, x + 12, bottom + 65.5, { font: regular, size: 7, color: GREY });
       draw(page, `Prix unitaire TTC / pneu : ${euro(unitSellTtc(o))}`, x + 12, bottom + 55, { font: bold, size: 8.5 });
       draw(page, `${UNIT_HT_LABEL} : ${euro(pl.unitSellHt)}`, x + 12, bottom + 44, { font: bold, size: 8.5 });
       draw(page, `Montage (main-d'oeuvre) : ${pl.mountTtc == null ? "non paramétré" : `${euro(pl.mountTtc)} TTC`}`,

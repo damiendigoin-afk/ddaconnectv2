@@ -259,6 +259,7 @@ export function districashRowsToOffers(
       purchase_price_ht: r.purchaseHt,
       reference_price_ht: r.referenceHt ?? null,
       reference_source: "tarif de vente public Districash",
+      ean: r.ean ?? null,
       price_kind: "purchase_ht",
       mount_price_ttc: 0,
       source: "Districash (prix d'achat portail)",

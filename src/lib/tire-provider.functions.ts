@@ -82,3 +82,14 @@ export const fetchPublicTireOffersAllBrands = createServerFn({ method: "POST" })
     if (!r.ok) return { ok: false as const, error: r.error, items: [], truncated: false, pagesRead: 0 };
     return { ok: true as const, error: "", items: r.items, truncated: r.truncated === true, pagesRead: r.pagesRead ?? 0 };
   });
+
+const eanInput = z.object({ urls: z.array(z.string().max(300)).min(1).max(8) });
+
+/** Devis pneus interne : EAN des fiches CentralePneus des offres retenues (lecture publique bornée, aucune écriture). */
+export const fetchPublicTireEans = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: unknown) => eanInput.parse(data))
+  .handler(async ({ data }) => {
+    const { fetchProductEans } = await import("./tire-provider.server");
+    return { eans: await fetchProductEans(data.urls) };
+  });

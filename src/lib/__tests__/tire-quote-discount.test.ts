@@ -97,7 +97,7 @@ describe("remise affichée", () => {
     const l = r.grid.find((g) => g.slot === "milieu_ete")!;
     const c = r.grid.find((g) => g.slot === "milieu_quatre_saisons")!;
     expect(l.referenceUnitHt).toBeNull();
-    expect(c.referenceUnitHt).toBe(100);
+    expect(c.referenceUnitHt).toBeNull(); // prix public = prix d'achat, jamais un tarif de référence
     expect(offerDiscount(l)).toBeNull();
     expect(offerDiscount(c)).toBeNull();
   });
@@ -138,11 +138,12 @@ describe("PDF client", () => {
     expect(t).not.toContain("65,28");
   });
 
-  it("ancien devis sans référence : ni badge, ni tarif de référence, ni mention", async () => {
+  it("ancien devis sans référence : ni badge ni tarif inventé, seulement la mention « non calculable »", async () => {
     const grid = (await topPrice(districash())).grid.map(({ referenceUnitHt: _r, referenceSource: _s, ...o }) => o as SevenOffer);
     const { text: t } = await text(grid);
-    expect(t).not.toContain("Remise");
+    expect(t).not.toContain("Remise de");
     expect(t).not.toContain("Tarif de référence");
+    expect(t).toContain("Remise non calculable : tarif de référence indisponible");
     expect(t).toContain("Prix unitaire TTC / pneu : 83,16 €");
   });
 });

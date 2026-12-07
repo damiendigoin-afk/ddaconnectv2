@@ -9,7 +9,7 @@ import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { TireOrderDialog } from "@/components/TireOrderDialog";
 import { canOrderOffer } from "@/lib/tire-supplier-order";
-import { offerPriceLines, UNIT_HT_LABEL } from "@/lib/tire-quote-display";
+import { offerDiscountStatus, offerPriceLines, UNIT_HT_LABEL } from "@/lib/tire-quote-display";
 import { hiddenEntrySlots } from "@/lib/tire-quote-entry-visibility";
 import { faurieOfferRef, isFaurieOffer, openFaurieAndCopy, type FaurieCopyResult } from "@/lib/faurie-portal-link";
 
@@ -157,6 +157,7 @@ export function TireQuoteSheet({
                 <div className="font-bold text-foreground" data-testid="unit-ht">
                   {UNIT_HT_LABEL} : {euro(offerPriceLines(o).unitSellHt)}
                 </div>
+                <DiscountLine offer={o} />
                 <div className="text-muted-foreground">
                   Pneus : {o.quantity} × {euro(offerPriceLines(o).unitSellHt)} HT = {euro(offerPriceLines(o).tiresHt)} HT ({euro(o.tiresTtc)} TTC)
                 </div>
@@ -274,5 +275,19 @@ function RotateButton({ r }: { r: { disabled: boolean; reason: string; onClick: 
     >
       <RefreshCw className="h-3.5 w-3.5" aria-hidden />
     </button>
+  );
+}
+
+/** Même état de remise que les documents client ; la raison d'absence n'est montrée qu'ici, en interne. */
+function DiscountLine({ offer }: { offer: SevenOffer }) {
+  const status = offerDiscountStatus(offer);
+  if (!status) return null;
+  if (status.kind === "unavailable")
+    return <div className="text-muted-foreground" data-testid="discount-status">{status.label}{offer.referenceNote ? ` (${offer.referenceNote})` : ""}</div>;
+  return (
+    <div className="text-muted-foreground" data-testid="discount-status">
+      <span className={status.kind === "discount" ? "font-bold text-foreground" : undefined}>{status.label}</span>
+      {` · Tarif de référence ${euro(status.referenceTtc)} TTC / pneu (${status.source})`}
+    </div>
   );
 }

@@ -154,8 +154,10 @@ describe("maquette PDF devis pneus", () => {
     expect(haut).toBeGreaterThanOrEqual(0);
     expect(haut).toBeLessThan(milieu);
     expect(milieu).toBeLessThan(entree);
-    // Aucune remise client ni prix public de référence dans le devis : rien n'est imprimé.
-    expect(text.toLowerCase()).not.toContain("remise");
+    // Aucun tarif de référence dans ce devis : aucune remise ni tarif imprimé, seulement la mention honnête.
+    expect(text.toLowerCase()).not.toContain("remise de");
+    expect(text.toLowerCase()).not.toMatch(/tarif de référence\s+\d/);
+    expect(text.toLowerCase()).toContain("remise non calculable : tarif de référence indisponible");
   });
 
   it("affiche Indisponible pour une offre milieu/haut absente", async () => {

@@ -180,6 +180,15 @@ describe("Internal quote preload", () => {
     expect(fetchDistricashQuoteRows).toHaveBeenCalledWith({ data: expect.objectContaining({ siteId: "castels", load: null, speed: null, quantity: 2 }) });
     session.cancel();
   });
+  it("Districash reply carries its per-EAN public tariffs for the same site and search, even for unavailable rows", async () => {
+    const rows = [{ brand: "MICHELIN", label: "MICHELIN PRIMACY 4 205/55 R16 91V", code: "A1", ean: "3528708717329", purchaseHt: 80, referenceHt: 112.5, availability: "indisponible", productUrl: null }];
+    vi.mocked(fetchDistricashQuoteRows).mockResolvedValue({ ok: true, rows, error: "", consultedAt: "2026-12-07T10:00:00Z" } as never);
+    const reply = await collectPreloadedQuoteSource("districash", args);
+    expect(reply.offers).toEqual([]);
+    expect(reply.references).toEqual([{ ean: "3528708717329", referenceHt: 112.5, size: "205/55R16", load: "91", speed: "V" }]);
+    expect(fetchDistricashQuoteRows).toHaveBeenCalledTimes(1);
+    expect(fetchDistricashQuoteRows).toHaveBeenCalledWith({ data: expect.objectContaining({ siteId: "castels", quantity: 2 }) });
+  });
 });
 
 describe("Selection persistence without business writes", () => {

@@ -4,6 +4,7 @@
  * (base HT + marge, arrondi au centime), jamais le prix d'achat. La pose
  * n'y est jamais incluse.
  */
+import { LEGACY_CP_REFERENCE_SOURCE } from "@/lib/tire-reference";
 import type { SevenOffer } from "@/lib/tires";
 
 export type OfferPriceLines = {
@@ -53,24 +54,50 @@ export function unitSellTtc(o: SevenOffer): number | null {
   return unit == null ? null : cents(unit * 1.2);
 }
 
+export const REFERENCE_UNAVAILABLE_LABEL = "Remise non calculable : tarif de référence indisponible";
+
 /**
- * Remise affichée au client : écart entre le tarif de référence enregistré avec l'offre et le prix de vente DDA,
- * même base (HT, un pneu, hors montage). Rien si la référence manque, n'a pas de source ou n'est pas supérieure.
+ * Tarif de référence enregistré avec l'offre. L'ancienne valeur « prix public CentralePneus » était le prix
+ * d'achat : elle n'est jamais présentée comme tarif de référence (archives non modifiées).
  */
-export function offerDiscount(o: SevenOffer): OfferDiscount | null {
-  if (!o.available) return null;
+function savedReference(o: SevenOffer): { ref: number; source: string } | null {
   const ref = Number(o.referenceUnitHt);
-  const sell = offerPriceLines(o).unitSellHt;
   const source = (o.referenceSource ?? "").trim();
-  if (o.referenceUnitHt == null || !Number.isFinite(ref) || ref <= 0 || sell == null || sell <= 0 || !source) return null;
-  const pct = Math.round(((ref - sell) / ref) * 1000) / 10;
-  if (!(pct > 0)) return null;
-  return { pct, label: `Remise de ${pct.toFixed(1).replace(".", ",")} %`, referenceTtc: cents(ref * 1.2), source };
+  if (o.referenceUnitHt == null || !Number.isFinite(ref) || ref <= 0 || !source || source === LEGACY_CP_REFERENCE_SOURCE) return null;
+  return { ref, source };
 }
 
-/** Mention client : périmètre de la remise et origine des tarifs de référence des offres remisées affichées. */
+export type OfferDiscountStatus =
+  | ({ kind: "discount" } & OfferDiscount)
+  | { kind: "none"; label: string; referenceTtc: number; source: string }
+  | { kind: "unavailable"; label: string };
+
+/**
+ * État de remise d'une offre vendable, calculé à l'affichage sur les valeurs enregistrées (jamais de lecture
+ * fournisseur) : (1 − vente HT / référence HT) × 100, un pneu, hors montage, 1 décimale.
+ * Référence absente => « non calculable » ; vente ≥ référence => aucune remise annoncée.
+ */
+export function offerDiscountStatus(o: SevenOffer): OfferDiscountStatus | null {
+  if (!o.available) return null;
+  const sell = offerPriceLines(o).unitSellHt;
+  if (sell == null || sell <= 0) return null;
+  const saved = savedReference(o);
+  if (!saved) return { kind: "unavailable", label: REFERENCE_UNAVAILABLE_LABEL };
+  const pct = Math.round((1 - sell / saved.ref) * 1000) / 10;
+  const referenceTtc = cents(saved.ref * 1.2);
+  if (!(pct > 0)) return { kind: "none", label: "Sans remise sur le tarif de référence", referenceTtc, source: saved.source };
+  return { kind: "discount", pct, label: `Remise de ${pct.toFixed(1).replace(".", ",")} %`, referenceTtc, source: saved.source };
+}
+
+/** Remise positive uniquement (badge). */
+export function offerDiscount(o: SevenOffer): OfferDiscount | null {
+  const s = offerDiscountStatus(o);
+  return s?.kind === "discount" ? { pct: s.pct, label: s.label, referenceTtc: s.referenceTtc, source: s.source } : null;
+}
+
+/** Mention client : périmètre de la remise et origine des tarifs de référence imprimés. */
 export function discountNote(visible: SevenOffer[]): string | null {
-  const sources = [...new Set(visible.map((o) => offerDiscount(o)?.source).filter((x): x is string => !!x))];
+  const sources = [...new Set(visible.map((o) => { const s = offerDiscountStatus(o); return s && s.kind !== "unavailable" ? s.source : null; }).filter((x): x is string => !!x))];
   if (!sources.length) return null;
   return `Remise calculée sur le pneu seul, hors montage. Tarif de référence : ${sources.join(" ; ")}.`;
 }

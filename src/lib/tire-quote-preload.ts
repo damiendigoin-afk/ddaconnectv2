@@ -2,13 +2,22 @@ import { FAURIE_SITE_CODE } from "./faurie";
 import { buildSevenOffers, configuredTierMap, divergentSourceBrands, type TireOffer, type SevenOffer } from "./tires";
 import { unclassifiedBrands } from "./tire-top-price-source";
 import { buildTopPriceFromOffers } from "./tire-top-price-core";
+import { attachReference, buildReferenceIndex, centralePneusProduct, isCentralePneusOffer, resolveReference, validEan13,
+  type EanReference, type ReferenceContext, type ReferenceIndex } from "./tire-reference";
 import type { DirectQuoteSupplierMode, ManualQuoteResult, QuoteSupplierMode, TireEngineData } from "./tire-quotes";
 
 export type QuoteSnapshot = {
   size: string; load: string | null; speed: string | null; requestedBrand: string | null;
   quantity: number; engine: TireEngineData; siteId: string | null; siteCode: string | null;
 };
-export type SourceReply = { offers: TireOffer[]; warning: string; ok: boolean };
+export type SourceReply = { offers: TireOffer[]; warning: string; ok: boolean;
+  /** Tarifs publics par EAN lus dans cette même réponse (Districash) : références, jamais des offres. */
+  references?: EanReference[] };
+/** Lecture bornée de l'EAN des fiches produit retenues (url normalisée -> EAN ou null). */
+export type EanReader = (urls: string[]) => Promise<Record<string, string | null>>;
+const EAN_WAIT_MS = 30_000;
+const EMPTY_INDEX: ReferenceIndex = new Map();
+const shown = (r: ManualQuoteResult): SevenOffer[] => (r.requested ? [r.requested, ...r.grid] : r.grid);
 export type SourceState = { mode: DirectQuoteSupplierMode; status: "pending" | "ready" | "unavailable"; reply: SourceReply | null;
   /** Set only when the bounded wait expired: distinguishes "no answer" from an answered failure. */
   timedOut?: boolean };
@@ -74,16 +83,70 @@ export class QuotePreloadSession {
   private alive = true;
   private started = false;
   private cache = new Map<QuoteSupplierMode, ManualQuoteResult>();
+  private eans = new Map<string, string | null | "pending">();
+  private referenceIndex: ReferenceIndex | null = null;
   constructor(readonly snapshot: QuoteSnapshot, selected: QuoteSupplierMode,
     private readonly fetchSource: (mode: DirectQuoteSupplierMode, snapshot: QuoteSnapshot) => Promise<SourceReply>,
-    private readonly changed: () => void, private readonly timeoutMs = 60_000) {
+    private readonly changed: () => void, private readonly timeoutMs = 60_000,
+    private readonly readEans: EanReader | null = null) {
     this.sources = eligibleQuoteSources(snapshot.siteId, snapshot.siteCode).map(mode => ({ mode, status: "pending", reply: null }));
     if (selected !== "top_price" && !this.sources.some(s => s.mode === selected)) throw new Error("Fournisseur indisponible pour ce site.");
     this.selected = selected;
   }
   get settled() { return this.sources.every(s => s.status !== "pending"); }
   get completed() { return this.sources.filter(s => s.status !== "pending").length; }
-  get canSave() { return this.selected === "top_price" ? this.settled : this.sources.some(s => s.mode === this.selected && s.status === "ready"); }
+  get canSave() {
+    return (this.selected === "top_price" ? this.settled : this.sources.some(s => s.mode === this.selected && s.status === "ready")) && !this.referencePending;
+  }
+  /** Tarifs de référence par EAN : uniquement la réponse Districash de CETTE session (même site, même recherche). */
+  private get referenceContext(): ReferenceContext {
+    const dc = this.sources.find(s => s.mode === "districash");
+    const base = { eans: this.eans, canReadEans: this.readEans !== null };
+    if (!dc) return { ...base, settled: true, index: EMPTY_INDEX };
+    if (dc.status === "pending") return { ...base, settled: false, index: EMPTY_INDEX };
+    this.referenceIndex ??= buildReferenceIndex(dc.reply?.references ?? []);
+    return { ...base, settled: true, index: this.referenceIndex };
+  }
+  /** True tant que la référence d'une offre affichée attend encore une lecture : ni enregistrement ni PDF. */
+  get referencePending(): boolean {
+    const current = this.cache.get(this.selected);
+    if (!current) return false;
+    const ctx = this.referenceContext;
+    return shown(current).some(o => resolveReference(o, ctx).state === "pending");
+  }
+  /**
+   * Fige les références connues dans les résultats en cache et lit l'EAN des seules fiches des offres affichées,
+   * une fois par fiche et par session (jamais le pool, jamais de nouvelle recherche fournisseur).
+   */
+  private syncReferences() {
+    const ctx = this.referenceContext;
+    const current = this.cache.get(this.selected);
+    if (current && ctx.settled && ctx.index.size && this.readEans && (this.selected !== "top_price" || this.settled)) {
+      const urls = [...new Set(shown(current).filter(isCentralePneusOffer).map(o => centralePneusProduct(o.productUrl)?.url)
+        .filter((u): u is string => !!u && !this.eans.has(u)))].slice(0, 8);
+      if (urls.length) {
+        for (const u of urls) this.eans.set(u, "pending");
+        void this.loadEans(urls, this.readEans);
+      }
+    }
+    for (const [mode, value] of this.cache) {
+      const requested = value.requested ? attachReference(value.requested, ctx) : null;
+      const grid = value.grid.map(o => attachReference(o, ctx));
+      if (requested !== value.requested || grid.some((o, i) => o !== value.grid[i])) this.cache.set(mode, { ...value, requested, grid });
+    }
+  }
+  private async loadEans(urls: string[], read: EanReader) {
+    let found: Record<string, string | null> = {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      found = await Promise.race([read(urls), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new PreloadTimeout()), EAN_WAIT_MS); })]);
+    } catch { found = {}; } finally { if (timer) clearTimeout(timer); }
+    if (!this.alive) return;
+    // Une seule tentative par fiche : un échec reste « EAN non lu », sans relecture aux bascules.
+    for (const u of urls) { const ean = found[u]; this.eans.set(u, validEan13(ean) ? ean : null); }
+    this.syncReferences();
+    this.changed();
+  }
   get result(): ManualQuoteResult | null { return this.cache.get(this.selected) ?? null; }
   viewOf(mode: DirectQuoteSupplierMode): SourceView | null {
     const state = this.sources.find(s => s.mode === mode);
@@ -111,9 +174,10 @@ export class QuotePreloadSession {
   select(mode: QuoteSupplierMode) {
     if (mode !== "top_price" && !this.sources.some(s => s.mode === mode)) return;
     this.selected = mode;
+    this.syncReferences();
     this.changed();
   }
-  replace(result: ManualQuoteResult) { this.cache.set(this.selected, result); this.changed(); }
+  replace(result: ManualQuoteResult) { this.cache.set(this.selected, result); this.syncReferences(); this.changed(); }
   start() {
     if (this.started || !this.alive) return;
     this.started = true;
@@ -149,6 +213,7 @@ export class QuotePreloadSession {
     if (divergent.length) warnings.push(`Top prix — classements fournisseurs divergents (exclues, à vérifier) : ${divergent.join(", ")}.`);
     if (unclassified.length) warnings.push(`Top prix — marques non classées (exclues) : ${unclassified.join(", ")}.`);
     this.cache.set("top_price", { ...top, warning: warnings.join(" ") });
+    this.syncReferences();
     this.changed();
   }
 }

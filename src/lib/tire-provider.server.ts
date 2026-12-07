@@ -355,3 +355,47 @@ export async function fetchPublicTiresAllBrands(args: {
   if (!items.length) return { ok: false, error: "Tarif actuellement indisponible pour cette dimension.", sourceUrl: url, consultedAt };
   return { ok: true, items, sourceUrl: url, consultedAt, pagesRead, truncated };
 }
+
+const EAN_MAX_PAGES = 8;
+const EAN_PAGE_TIMEOUT_MS = 8_000;
+const EAN_DEADLINE_MS = 20_000;
+
+/**
+ * EAN des fiches produit exactes déjà liées aux offres retenues (tarif de référence du devis interne).
+ * Lecture publique bornée : fiches validées (https, hôte, chemin), 8 au plus, 2 à la fois, une seule tentative,
+ * aucune redirection suivie, délai global. Fiche illisible ou ambiguë => null, jamais d'EAN deviné.
+ */
+export async function fetchProductEans(urls: readonly string[], get: (url: string, signal: AbortSignal) => Promise<string | null> = getProductHtml): Promise<Record<string, string | null>> {
+  const { centralePneusProduct, eanFromProductPage } = await import("./tire-reference");
+  const out: Record<string, string | null> = {};
+  const queue: { key: string; url: string; id: string }[] = [];
+  for (const raw of urls) {
+    const p = centralePneusProduct(raw);
+    if (!p || p.url in out) continue;
+    out[p.url] = null;
+    if (queue.length < EAN_MAX_PAGES) queue.push({ key: p.url, ...p });
+  }
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), EAN_DEADLINE_MS);
+  const worker = async () => {
+    for (let job = queue.shift(); job && !deadline.signal.aborted; job = queue.shift()) {
+      const html = await get(job.url, deadline.signal).catch(() => null);
+      out[job.key] = html ? eanFromProductPage(html, job.id) : null;
+    }
+  };
+  try { await Promise.all([worker(), worker()]); } finally { clearTimeout(timer); }
+  return out;
+}
+
+async function getProductHtml(url: string, deadline: AbortSignal): Promise<string | null> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, EAN_PAGE_TIMEOUT_MS);
+  deadline.addEventListener("abort", abort, { once: true });
+  try {
+    const res = await fetch(url, { signal: controller.signal, redirect: "manual",
+      headers: { "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+        "Accept-Language": "fr-FR,fr;q=0.9", Accept: "text/html,application/xhtml+xml" } });
+    return res.status === 200 ? await res.text() : null;
+  } catch { return null; } finally { clearTimeout(timer); deadline.removeEventListener("abort", abort); }
+}

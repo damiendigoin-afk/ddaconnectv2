@@ -42,6 +42,7 @@ import {
   parseQuoteSupplierMode,
   siteQuoteSupplierMode,
   collectPreloadedQuoteSource,
+  readQuoteProductEans,
   quoteOffers,
   saveTireQuote,
   updateTireQuoteOffers,
@@ -219,7 +220,7 @@ function TireQuotePage() {
         quantity: submittedForm.quantity, engine: data, siteId: submittedSite?.id ?? null, siteCode: submittedSite?.code ?? null };
       const nextSession = new QuotePreloadSession(snapshot, supplier, collectPreloadedQuoteSource, () => {
         if (stillCurrent()) refresh(n => n + 1);
-      });
+      }, undefined, readQuoteProductEans);
       writer.current = new QuoteSelectionWriter<SavedSelection>(
         value => saveTireQuote({ form: value.form, size, offers: value.offers, siteId: snapshot.siteId,
           siteLabel: submittedLabel, userId: user?.id ?? null, userName: displayName ?? "", marginAdjustmentPct: value.adjust }),
@@ -568,7 +569,7 @@ function TireQuotePage() {
               Imprimer le devis
             </button>
             <p className="text-center text-xs text-muted-foreground print:hidden">
-              {!session?.canSave ? session?.selected === "top_price" ? "Comparaison provisoire — impression et enregistrement à la fin des consultations." : "Fournisseur indisponible — aucun devis enregistré pour cette sélection." : saveError ? "Enregistrement non confirmé." : saving ? "Enregistrement en cours…" : savedId ? "Devis enregistré automatiquement dans l'historique." : "Enregistrement en cours…"}
+              {!session?.canSave ? session?.referencePending ? "Vérification des tarifs de référence en cours — impression et enregistrement ensuite." : session?.selected === "top_price" ? "Comparaison provisoire — impression et enregistrement à la fin des consultations." : "Fournisseur indisponible — aucun devis enregistré pour cette sélection." : saveError ? "Enregistrement non confirmé." : saving ? "Enregistrement en cours…" : savedId ? "Devis enregistré automatiquement dans l'historique." : "Enregistrement en cours…"}
             </p>
             {quotePhotos.length ? (
               <p className="text-center text-xs text-muted-foreground print:hidden">

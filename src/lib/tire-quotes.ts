@@ -8,9 +8,10 @@
  */
 import { supabase } from "@/integrations/supabase/client";
 import type { CommercialSettings, ServicePackage } from "./pricing-engine";
-import { fetchPublicTireOffers, fetchPublicTireOffersAllBrands } from "./tire-provider.functions";
+import { fetchPublicTireEans, fetchPublicTireOffers, fetchPublicTireOffersAllBrands } from "./tire-provider.functions";
 import type { DistricashRow } from "./districash";
 import { districashOffersOf, runTopPrice } from "./tire-top-price-core";
+import { districashEanReferences } from "./tire-reference";
 import { fetchDistricashQuoteRows } from "./districash-quote.functions";
 import { fetchFaurieTyreRows } from "./faurie.functions";
 import { FAURIE_SITE_CODE } from "./faurie";
@@ -263,6 +264,11 @@ async function collectSupplierOffers(args: SupplierFetchArgs): Promise<{ offers:
   return { offers: [...publicItemsToOffers(items, engine.brands), ...catalog], warning };
 }
 
+/** Internal manual screen only: EAN of the product pages of the displayed CentralePneus offers (bounded public read). */
+export async function readQuoteProductEans(urls: string[]): Promise<Record<string, string | null>> {
+  return (await fetchPublicTireEans({ data: { urls } })).eans;
+}
+
 /** Internal manual screen only: a single source consultation reused by every mode. */
 export async function collectPreloadedQuoteSource(supplier: DirectQuoteSupplierMode, args: QuoteSnapshot): Promise<SourceReply> {
   if (supplier === "faurie") {
@@ -277,7 +283,9 @@ export async function collectPreloadedQuoteSource(supplier: DirectQuoteSupplierM
     if (!width || !height || !diameter) throw new Error("Dimension incomplète.");
     const res = await fetchDistricashQuoteRows({ data: { siteId: args.siteId, width, height, diameter,
       load: null, speed: null, quantity: args.quantity } });
-    return { ok: res.ok, ...districashOffersOf(res as never, args.engine.brands) };
+    // Tarifs publics par EAN de cette même réponse (toutes lignes reçues) : références, pas des offres.
+    return { ok: res.ok, ...districashOffersOf(res as never, args.engine.brands),
+      references: res.ok ? districashEanReferences(res.rows as DistricashRow[]) : [] };
   }
   const configured = configuredTierMap(args.engine.brands);
   // Same existing all-brand summer/4-season + requested-brand coverage as Top Prix.

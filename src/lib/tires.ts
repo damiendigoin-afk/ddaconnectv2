@@ -594,6 +594,10 @@ export type SevenOffer = {
   referenceUnitHt?: number | null;
   /** Origine du tarif de référence, imprimée sur le document client. */
   referenceSource?: string | null;
+  /** EAN de l'article quand il a été lu (ligne fournisseur ou fiche exacte) : trace du rattachement de référence. */
+  ean?: string | null;
+  /** Raison interne de l'absence de tarif de référence (jamais imprimée telle quelle au client). */
+  referenceNote?: string | null;
   marginHt: number | null;
   unitSellHt: number | null;
   tiresHt: number | null;
@@ -687,17 +691,17 @@ export function priceTireLine(args: {
 }
 
 /**
- * Tarif de référence porté par l'offre consultée : valeur lue chez le fournisseur (reference_price_ht), ou prix
- * public lu pour une source publique. Rien pour le catalogue local ni pour une offre sans tarif lu.
+ * Tarif de référence porté par l'offre consultée : uniquement une valeur lue chez le fournisseur sur la même
+ * ligne (reference_price_ht). Le prix public CentralePneus est un prix d'achat, jamais un tarif de référence ;
+ * sa référence éventuelle est rattachée par EAN exact (tire-reference.ts). Rien pour le catalogue local.
  */
-function referenceOf(offer: TireOffer, sourceHt: number): { referenceUnitHt: number | null; referenceSource: string | null } {
-  const extra = offer as { reference_price_ht?: unknown; reference_source?: unknown };
+function referenceOf(offer: TireOffer): { referenceUnitHt: number | null; referenceSource: string | null; ean?: string } {
+  const extra = offer as { reference_price_ht?: unknown; reference_source?: unknown; ean?: unknown };
   const ref = typeof extra.reference_price_ht === "number" ? extra.reference_price_ht : NaN;
   const label = typeof extra.reference_source === "string" ? extra.reference_source.trim() : "";
-  if (Number.isFinite(ref) && ref > 0 && label) return { referenceUnitHt: round2(ref), referenceSource: label };
-  if (offer.price_kind === "public_ttc" && sourceHt > 0 && offer.supplier_key === "centralepneus")
-    return { referenceUnitHt: sourceHt, referenceSource: "prix public CentralePneus" };
-  return { referenceUnitHt: null, referenceSource: null };
+  const ean = typeof extra.ean === "string" && /^\d{13}$/.test(extra.ean) ? { ean: extra.ean } : {};
+  if (Number.isFinite(ref) && ref > 0 && label) return { referenceUnitHt: round2(ref), referenceSource: label, ...ean };
+  return { referenceUnitHt: null, referenceSource: null, ...ean };
 }
 
 function priceOffer(
@@ -731,7 +735,7 @@ function priceOffer(
     speedIndex: offer.speed_index,
     unitSourceHt: sourceHt,
     unitPublicTtc: offer.price_kind === "public_ttc" ? Number(offer.purchase_price_ht) : null,
-    ...referenceOf(offer, sourceHt),
+    ...referenceOf(offer),
     marginHt,
     unitSellHt: sellHt,
     tiresHt,
