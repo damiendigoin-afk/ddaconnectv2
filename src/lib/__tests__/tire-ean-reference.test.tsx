@@ -20,8 +20,12 @@ const P = "https://www.centralepneus.fr/pneu-auto";
 const URL_M = `${P}/michelin/primacy-4/205-55-r16-91v-111`;
 const URL_K = `${P}/kleber/dynaxer-hp5/205-55-r16-91h-1899957`;
 const URL_X = `${P}/michelin/e-primacy/205-55-r16-91v-333`;
-const page = (id: string, ...eans: string[]) => `<script>dataLayer.push({"items":[{"item_id":"tyre${id}","price":64.91}]})</script>`
-  + eans.map((e) => `<div>EAN</div><div itemprop="gtin13">${e}</div>`).join("");
+// Même structure que les fiches réelles : canonique, bloc Product (sku + gtin13), événement view_item à un article.
+const page = (id: string, ...eans: string[]) => `<link rel="canonical" href="${P}/kleber/dynaxer-hp5/205-55-r16-91h-${id}"/>`
+  + `<div class="product-layout" itemtype="https://schema.org/Product" itemscope><meta itemprop="sku" content="tyre${id}"/>`
+  + eans.map((e) => `<div>EAN</div><div itemprop="gtin13">${e}</div>`).join("") + "</div>"
+  + `<script>dataLayer.push({"event":"view_item","ecommerce":{"currency":"EUR","value":52.99,"items":[{"item_category2":"V","item_id":"tyre${id}","price":52.99,"index":0}]}})</script>`;
+const listed = (...ids: string[]) => `<script>dataLayer.push({"event":"view_item_list","ecommerce":{"items":[${ids.map((i) => `{"item_id":"tyre${i}"}`).join(",")}]}})</script>`;
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 const deferred = <T,>() => { let resolve: (v: T) => void = () => {}; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; };
 
@@ -80,6 +84,22 @@ describe("identité EAN exacte", () => {
     expect(eanFromProductPage(page("1899957", "3528704916505"), "1899957")).toBeNull();
     expect(eanFromProductPage(page("1899957"), "1899957")).toBeNull();
   });
+  it("produit demandé seulement dans les recommandations d'une AUTRE fiche : le GTIN du produit principal est refusé", () => {
+    const wrong = page("753132", MICHELIN) + listed("1899957", "1397390"); // fiche d'un autre modèle, seul GTIN = le sien
+    expect(eanFromProductPage(wrong, "753132")).toBe(MICHELIN);
+    expect(eanFromProductPage(wrong, "1899957")).toBeNull();
+    const good = page("1899957", KLEBER);
+    expect(eanFromProductPage(good + listed("753132"), "1899957")).toBe(KLEBER); // des recommandations ne gênent pas la bonne fiche
+    // Chaque preuve est nécessaire : canonique, bloc Product unique, sku, view_item principal, GTIN dans le bloc.
+    expect(eanFromProductPage(good.replace("-1899957\"/>", "-753132\"/>"), "1899957")).toBeNull();
+    expect(eanFromProductPage(good.replace(/<link[^>]*>/, ""), "1899957")).toBeNull();
+    expect(eanFromProductPage(good.replace('content="tyre1899957"', 'content="tyre753132"'), "1899957")).toBeNull();
+    expect(eanFromProductPage(good + '<div itemtype="https://schema.org/Product"></div>', "1899957")).toBeNull();
+    expect(eanFromProductPage(good.replace('"event":"view_item"', '"event":"view_item_list"'), "1899957")).toBeNull();
+    expect(eanFromProductPage(good.replace('"item_id":"tyre1899957"', '"item_id":"tyre753132"'), "1899957")).toBeNull();
+    expect(eanFromProductPage(good.replace("}]}})", '},{"item_id":"tyre753132"}]}})'), "1899957")).toBeNull();
+    expect(eanFromProductPage(`<div itemprop="gtin13">${KLEBER}</div>` + good.replace(/<div>EAN<\/div><div itemprop="gtin13">\d+<\/div>/, ""), "1899957")).toBeNull();
+  });
   const row = (attrs: string, dispo = "ag") => `<tr class="ARTICLE ARTICLE_CONTENT" ${attrs} data-dispo-type="${dispo}"><td>a</td><td>b</td></tr>`;
   const line = (ean: string, label: string, vente: string, dispo?: string) =>
     row(`data-filtremarques="MICHELIN" data-filtrelibelle="${label}" data-filtrecodearticle="C${ean.slice(-3)}" data-ean="${ean}" data-filtreprixvente="${vente}" data-filtreprixachat="60.00"`, dispo);
@@ -93,11 +113,20 @@ describe("identité EAN exacte", () => {
     const offers = districashRowsToOffers(rows, () => "haut", "2026-12-07T10:00:00Z") as unknown as { ean: string; reference_price_ht: number }[];
     expect(offers.map((o) => [o.ean, o.reference_price_ht])).toEqual([[KLEBER, 88], ["123", 70]]); // référence propre de la ligne, inchangée
   });
-  it("deux tarifs différents pour un même EAN : conflit, aucun n'est choisi ; même tarif répété : accepté", () => {
-    const ref = (ean: string, referenceHt: number) => ({ ean, referenceHt, size: "205/55R16", load: "91", speed: "V" });
+  it("même EAN décrit différemment (tarif, dimension, charge ou vitesse) : conflit dans les deux ordres ; répétition identique acceptée", () => {
+    const ref = (ean: string, referenceHt: number, extra: Partial<{ size: string | null; load: string | null; speed: string | null }> = {}) =>
+      ({ ean, referenceHt, size: "205/55R16", load: "91", speed: "V", ...extra });
     const index = buildReferenceIndex([ref(MICHELIN, 112.5), ref(KLEBER, 88), ref(MICHELIN, 115), ref(KLEBER, 88)]);
     expect(index.get(MICHELIN)).toBe("conflict");
     expect(index.get(KLEBER)).toMatchObject({ referenceHt: 88 });
+    const base = ref(OTHER, 100);
+    for (const other of [ref(OTHER, 100, { load: "94" }), ref(OTHER, 100, { speed: "W" }), ref(OTHER, 100, { size: "205/60R16" }), ref(OTHER, 101),
+      ref(OTHER, 100, { load: null }), ref(OTHER, 100, { speed: null })]) {
+      expect(buildReferenceIndex([base, other]).get(OTHER)).toBe("conflict");
+      expect(buildReferenceIndex([other, base]).get(OTHER)).toBe("conflict");
+      expect(buildReferenceIndex([base, base, other, base]).get(OTHER)).toBe("conflict");
+    }
+    expect(buildReferenceIndex([base, ref(OTHER, 100, { size: "205/55 ZR16", speed: "v" })]).get(OTHER)).toMatchObject({ referenceHt: 100 }); // même article, écriture différente
   });
 });
 

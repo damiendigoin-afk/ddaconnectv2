@@ -31,17 +31,30 @@ export function centralePneusProduct(url: string | null | undefined): { url: str
 }
 
 /**
- * EAN lu sur la fiche : la fiche doit être celle de l'identifiant demandé (item_id structuré) et ne déclarer
- * qu'un seul gtin13 valide. Toute ambiguïté => null.
+ * EAN lu sur la fiche, rattaché au produit PRINCIPAL : la page doit prouver par quatre marqueurs concordants
+ * qu'elle est la fiche de l'identifiant demandé (canonique exacte, un seul bloc Product, son sku, l'unique article
+ * de l'événement view_item) et ne déclarer qu'un seul gtin13 valide, dans ce bloc. Un identifiant seulement
+ * présent dans une liste ou des recommandations ne valide rien. Tout doute => null.
  */
 export function eanFromProductPage(html: string, productId: string): string | null {
-  if (!new RegExp(`"item_id"\\s*:\\s*"tyre${productId}"`).test(html)) return null;
-  const found = new Set<string>();
-  const re = /gtin13"[^>]*>\s*(\d{8,14})\s*</gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html))) if (m[1]) found.add(m[1]);
-  if (found.size !== 1) return null;
-  const ean = [...found][0];
+  if (!/^\d{3,10}$/.test(productId)) return null;
+  const tag = `tyre${productId}`;
+  const canonical = [...html.matchAll(/<link\b[^>]*\brel="canonical"[^>]*>/gi)];
+  if (canonical.length !== 1) return null;
+  const href = /\bhref="([^"]*)"/i.exec(canonical[0]?.[0] ?? "")?.[1];
+  if (centralePneusProduct(href)?.id !== productId) return null;
+  const blocks = [...html.matchAll(/itemtype="https?:\/\/schema\.org\/Product"/gi)];
+  if (blocks.length !== 1) return null;
+  const blockStart = blocks[0]?.index ?? -1;
+  const skus = [...html.matchAll(/itemprop="sku"\s+content="([^"]*)"/gi)];
+  if (skus.length !== 1 || skus[0]?.[1] !== tag || (skus[0].index ?? -1) < blockStart) return null;
+  const views = [...html.matchAll(/"event"\s*:\s*"view_item"\s*,\s*"ecommerce"\s*:\s*\{[^[\]{}]*"items"\s*:\s*\[\s*\{([^{}]*)\}\s*\]/g)];
+  if (views.length !== 1 || (html.match(/"event"\s*:\s*"view_item"/g) ?? []).length !== 1) return null;
+  const ids = [...(views[0]?.[1] ?? "").matchAll(/"item_id"\s*:\s*"([^"]*)"/g)];
+  if (ids.length !== 1 || ids[0]?.[1] !== tag) return null;
+  const found = [...html.matchAll(/gtin13"[^>]*>\s*(\d{8,14})\s*</gi)];
+  if (new Set(found.map((m) => m[1])).size !== 1 || found.some((m) => (m.index ?? -1) < blockStart)) return null;
+  const ean = found[0]?.[1];
   return validEan13(ean) ? ean : null;
 }
 
@@ -68,13 +81,18 @@ export function districashEanReferences(rows: readonly DistricashRow[]): EanRefe
 }
 
 export type ReferenceIndex = Map<string, EanReference | "conflict">;
-/** Un EAN portant deux tarifs (ou deux dimensions) différents n'est jamais arbitré : conflit. */
+/**
+ * Un EAN décrit deux fois différemment (tarif, dimension, charge ou vitesse) n'est jamais arbitré : conflit,
+ * quel que soit l'ordre des lignes. Seule une répétition strictement identique est acceptée.
+ */
 export function buildReferenceIndex(refs: readonly EanReference[]): ReferenceIndex {
   const index: ReferenceIndex = new Map();
+  const same = (a: EanReference, b: EanReference) => a.referenceHt === b.referenceHt && normSize(a.size) === normSize(b.size)
+    && normLoad(a.load) === normLoad(b.load) && normSpeed(a.speed) === normSpeed(b.speed);
   for (const r of refs) {
     const seen = index.get(r.ean);
     if (seen === undefined) index.set(r.ean, r);
-    else if (seen !== "conflict" && (seen.referenceHt !== r.referenceHt || normSize(seen.size) !== normSize(r.size))) index.set(r.ean, "conflict");
+    else if (seen !== "conflict" && !same(seen, r)) index.set(r.ean, "conflict");
   }
   return index;
 }
