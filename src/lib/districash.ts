@@ -123,11 +123,15 @@ function parsePrice(v: string | null): number | null {
  * Codes `data-dispo-type` relevés dans la légende du portail (15/10/2026) :
  * ag = vert « En agence » (J) ; grp = pastille verte « Disponible Plateforme » (J+) ;
  * agpart = orange partiel, agvirt = interrogation manufacturier, partner = non
- * vérifié => inconnu (jamais proposé) ; nonecmd = rouge, noref = gris => indisponible.
+ * vérifié, fourn = icône camion (commande fournisseur, délai non prouvé) => inconnu
+ * (jamais proposé) ; nonecmd / none = rouge, noref = gris => indisponible.
+ * Le portail ne renvoie pas du tout une ligne dont le stock ne couvre pas la
+ * quantité demandée (relevé 07/12/2026 : 8 lignes pour 1 pneu, 6 pour 2).
  */
 function availabilityOf(rowHtml: string, dispoType: string | null): DistricashAvailability {
   const t = (dispoType ?? "").trim().toUpperCase();
-  if (t === "NONECMD" || t === "NOREF") return "indisponible";
+  // « none » : pastille rouge relevée sur le portail le 07/12/2026 (ex. Evergreen 255/45 R17).
+  if (t === "NONECMD" || t === "NOREF" || t === "NONE") return "indisponible";
   if (t === "AG" || t === "J") return "J";
   if (t === "GRP" || t === "J+") return "J+";
   if (t) return "inconnu";
