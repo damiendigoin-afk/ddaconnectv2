@@ -72,6 +72,33 @@ describe("parcours commun d'identification OR", () => {
     expect(record).not.toHaveBeenCalled();
   });
 
+  it("plaque corrigée à l'écran : Ixellio réinterrogé pour la nouvelle plaque et écran représenté avant de rendre la main", async () => {
+    ocr.mockResolvedValue({ ok: true, json: orJson("51858", "SW-301-LX"), trace: {} });
+    const unknown = crossIxellio({}, { outcome: "auth_ok_no_vehicle" });
+    const okCross = crossIxellio({}, { outcome: "auth_ok_vehicle_found", vehicle: { vin: "VF1RFB00661718865", dateMec: "16/10/2018" } });
+    ixellio.mockReset().mockResolvedValueOnce({ cross: unknown, doubts: [] }).mockResolvedValueOnce({ cross: okCross, doubts: [] });
+    const confirm = vi.fn<OrIntakeCtx["confirm"]>()
+      .mockImplementationOnce(async (d) => ({ ...d, vehicle: { ...d.vehicle, plate: "GW-301-LX" } }))
+      .mockImplementationOnce(async (d) => d);
+    const r = await readOrScanPhoto({ dataUrl: "d", text: "t" }, ctx(confirm));
+    expect(ixellio).toHaveBeenCalledTimes(2);
+    expect((ixellio.mock.calls[1]?.[0] as { vehicle: Record<string, unknown> }).vehicle["plate"]).toBe("GW-301-LX");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm.mock.calls[0]?.[3]).toBe(unknown);
+    expect(confirm.mock.calls[1]?.[0].vehicle["plate"]).toBe("GW-301-LX");
+    expect(confirm.mock.calls[1]?.[3]).toBe(okCross);
+    expect(r).toMatchObject({ kind: "ok", orNumber: "51858", plate: "GW-301-LX" });
+  });
+
+  it("plaque corrigée puis annulation au second écran : rien n'est renvoyé", async () => {
+    ocr.mockResolvedValue({ ok: true, json: orJson("51858", "SW-301-LX"), trace: {} });
+    const confirm = vi.fn<OrIntakeCtx["confirm"]>()
+      .mockImplementationOnce(async (d) => ({ ...d, vehicle: { ...d.vehicle, plate: "GW-301-LX" } }))
+      .mockImplementationOnce(async () => null);
+    expect((await readOrScanPhoto({ dataUrl: "d", text: "t" }, ctx(confirm))).kind).toBe("cancelled");
+    expect(ixellio).toHaveBeenCalledTimes(2);
+  });
+
   it("saisie manuelle : même journal, Ixellio et confirmation, sans photo ni lecture", async () => {
     const confirm = vi.fn<OrIntakeCtx["confirm"]>(async (d) => { calls.push("confirmation"); return d; });
     const r = await verifyManualOr("51858", "FF-074-QA", null, ctx(confirm));

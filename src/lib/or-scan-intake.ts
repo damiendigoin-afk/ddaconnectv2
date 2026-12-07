@@ -8,7 +8,8 @@ import { orScanNeedsRetry } from "./doc-rules";
 import { ocrRepairOrder } from "./ocr.functions";
 import { isWinmotorOrNumber, parseRepairOrderScan, type DossierData } from "./or-scan-decision";
 import { finishOrScan, prepareOrScan, scanIxellio, type OrScanTrace } from "./or-scan-flow";
-import type { OrScanData, OrScanDoubt } from "./or-scan-validate";
+import { assessOrScan, type OrScanData, type OrScanDoubt } from "./or-scan-validate";
+import { normalizePlate } from "./plate";
 import { blobToDataUrl, compressImage } from "./photo";
 import { prioritizeRefVehicleIdentity } from "./refbase";
 import type { IxellioCross } from "./vehicle-dates";
@@ -35,9 +36,28 @@ export async function orPhotoSource(file: File): Promise<OrScanSource> {
 async function verify(base: OrScanData, orNumber: string | null, trace: OrScanTrace | undefined, dataUrl: string, ctx: OrIntakeCtx): Promise<OrIntakeOk | { kind: "cancelled" }> {
   const read = { ...base, vehicle: await prioritizeRefVehicleIdentity(base.vehicle) };
   const prep = prepareOrScan({ data: read, orNumber, trace, siteId: ctx.siteId, entry: ctx.entry, userName: ctx.userName, dataUrl });
-  const ix = await scanIxellio(prep.data, orNumber);
-  const data = await ctx.confirm(prep.data, [...prep.doubts, ...ix.doubts], orNumber, ix.cross);
-  if (!data) { finishOrScan(prep.log, read, null, "cancelled"); return { kind: "cancelled" }; }
+  const key = (d: OrScanData) => normalizePlate(String(d.vehicle["plate"] ?? ""));
+  let current = prep.data;
+  let doubts = prep.doubts;
+  let data: OrScanData;
+  for (;;) {
+    const ix = await scanIxellio(current, orNumber);
+    const c = await ctx.confirm(current, [...doubts, ...ix.doubts], orNumber, ix.cross);
+    if (!c) { finishOrScan(prep.log, read, null, "cancelled"); return { kind: "cancelled" }; }
+    if (key(c) === key(current)) { data = c; break; }
+    // Plaque corrigée à l'écran : le résultat Ixellio de l'ancienne plaque est écarté, la nouvelle est recontrôlée
+    // (mêmes règles d'indisponibilité) et l'écran est représenté avant toute création.
+    const n = String(c.order["or_number"] ?? "").trim();
+    if (orNumber && isWinmotorOrNumber(n)) orNumber = n;
+    // Identité reprise du référentiel pour l'ancienne plaque : retour à la lecture d'origine, puis référentiel de la nouvelle.
+    const vehicle = { ...c.vehicle };
+    for (const k of ["vin", "brand", "model"]) {
+      if (read.vehicle[k] !== base.vehicle[k] && vehicle[k] === read.vehicle[k]) { if (base.vehicle[k] != null) vehicle[k] = base.vehicle[k]; else delete vehicle[k]; }
+    }
+    const again = assessOrScan({ data: { ...c, vehicle: await prioritizeRefVehicleIdentity(vehicle) }, orNumber });
+    current = again.data;
+    doubts = again.doubts;
+  }
   const num = String(data.order["or_number"] ?? "").trim();
   return {
     kind: "ok",

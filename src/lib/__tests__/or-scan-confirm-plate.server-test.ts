@@ -45,11 +45,24 @@ describe("resolveOrConfirm — identité de plaque et MEC Ixellio", () => {
     expect(result.data.order).toMatchObject({ or_number: "17665" });
   });
 
-  it("bloque toujours une vraie autre plaque avec la MEC Ixellio, même après vérification générique", () => {
+  it("vraie autre plaque : VIN et MEC Ixellio de l'ancienne plaque retirés, la nouvelle plaque part au recontrôle", () => {
     const { input, state } = fixture("FF074QA", "FF-075-QA");
-    expect(resolveOrConfirm(input, { ...state, checked: true }, "2026-12-04")).toEqual({
-      ok: false,
-      error: "Immatriculation modifiée : la MEC Ixellio concerne l'ancienne plaque. Saisissez la MEC ou videz-la.",
-    });
+    const result = resolveOrConfirm(input, { ...state, vinSource: "ixellio", checked: true }, "2026-12-04");
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.data.vehicle["plate"]).toBe("FF-075-QA");
+    expect(result.data.vehicle["first_registration"]).toBeUndefined();
+    expect(result.data.vehicle["first_registration_source"]).toBeUndefined();
+    expect(result.data.vehicle["vin"]).toBeUndefined();
+    expect(result.data.vehicle["plate_confirmed"]).toBeUndefined();
+    expect(result.data.vehicle).toMatchObject({ mileage: "140403", delivery_date: "2018-10-15" });
+  });
+
+  it("vraie autre plaque : VIN lu sur l'OR et MEC saisie à la main conservés", () => {
+    const { input, state } = fixture("FF074QA", "FF-075-QA");
+    const result = resolveOrConfirm(input, { ...state, mec: "2018-10-20", mecSource: "manuel" }, "2026-12-04");
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.data.vehicle).toMatchObject({ plate: "FF-075-QA", vin: "VF1RFB00661718865", first_registration: "2018-10-20", first_registration_source: "manuel" });
   });
 });

@@ -50,11 +50,31 @@ export function resolveOrConfirm(p: OrConfirmInput, s: OrConfirmState, today = n
   }
   const plateEdited = normalizePlate(String(vehicle["plate"] ?? "")) !== normalizePlate(String(p.data.vehicle["plate"] ?? ""));
   if (checkPlate(vehicle["plate"], { orNumber: p.orNumber, account: client["account_number"] }) === "or_number") return { ok: false, error: "Ce numéro est le n° d'OR, pas une immatriculation." };
+  // 0) Plaque corrigée : tout ce qui vient d'Ixellio concerne l'ancienne plaque. On le retire et on rend la main
+  //    au parcours commun, qui réinterroge Ixellio pour la nouvelle plaque et réaffiche cet écran avant création.
+  if (plateEdited) {
+    let order = p.data.order;
+    if (p.orNumber && s.orNumber !== undefined) {
+      const n = s.orNumber.replace(/\s/g, "");
+      if (!/^\d{3,8}$/.test(n)) return { ok: false, error: "Numéro d'OR WinMotor invalide (3 à 8 chiffres)." };
+      order = { ...order, or_number: n };
+    }
+    if (s.source === "ixellio") for (const k of ["brand", "model"]) { if (p.data.vehicle[k] != null) vehicle[k] = p.data.vehicle[k]; else delete vehicle[k]; }
+    const typedVin = normalizeVin(s.vin);
+    if (s.vinEdited && typedVin.vin) { vehicle["vin"] = typedVin.vin; vehicle["vin_source"] = "manuel"; }
+    else if (s.vinSource === "ixellio" || s.source === "ixellio" || p.data.vehicle["vin_source"] === "ixellio") { delete vehicle["vin"]; delete vehicle["vin_source"]; }
+    const mecFromIx = s.mecSource === "ixellio" || s.source === "ixellio" || s.mecChoice === "ixellio"
+      || (p.data.vehicle["first_registration_source"] === "ixellio" && s.mec === isoDay(p.data.vehicle["first_registration"]));
+    if (!mecFromIx && isoDay(s.mec)) { vehicle["first_registration"] = s.mec; vehicle["first_registration_source"] = s.mecSource; }
+    else { delete vehicle["first_registration"]; delete vehicle["first_registration_source"]; }
+    if (s.delivery) vehicle["delivery_date"] = s.delivery;
+    delete vehicle["plate_confirmed"];
+    return { ok: true, data: { ...p.data, order, vehicle, client } };
+  }
   // 1) Choix de source / arbitrage MEC.
   if (ix?.vinMismatch && !s.source) return { ok: false, error: "VIN différent entre le scan et Ixellio : choisissez la source à utiliser." };
   const mecManual = s.mecSource === "manuel" && !!isoDay(s.mec) && s.mec !== p.data.vehicle["first_registration"];
   if (ix?.mec === "conflict" && !ix.vinMismatch && !s.mecChoice && !mecManual) return { ok: false, error: "MEC différente entre le scan et Ixellio : choisissez une source ou saisissez la MEC." };
-  if (plateEdited && s.mecSource === "ixellio") return { ok: false, error: "Immatriculation modifiée : la MEC Ixellio concerne l'ancienne plaque. Saisissez la MEC ou videz-la." };
   // 2) VIN retenu.
   const vinN = normalizeVin(s.vin);
   if (s.vinEdited && vinN.candidate && !vinN.vin) return { ok: false, error: vinIssueMessage(vinN) ?? "VIN invalide." };
@@ -79,7 +99,7 @@ export function resolveOrConfirm(p: OrConfirmInput, s: OrConfirmState, today = n
   }
   const order = orNumber ? { ...p.data.order, or_number: orNumber } : p.data.order;
   const again = assessOrScan({ data: { ...p.data, order, vehicle, client }, orNumber });
-  const plateDoubtLeft = !plateEdited && p.doubts.some((d) => d.code === "plate_two_readings");
+  const plateDoubtLeft = p.doubts.some((d) => d.code === "plate_two_readings");
   if ((again.doubts.some(isGenericDoubt) || plateDoubtLeft) && !s.checked) return { ok: false, error: "Corrigez les valeurs signalées ou cochez « J'ai vérifié ces valeurs ».", needsCheck: true };
   // Ixellio muet (indisponible ou véhicule inconnu) : aucun croisement possible => validation manuelle explicite.
   if (ix && (ix.status === "unavailable" || ix.status === "not_found") && !s.checked) {
