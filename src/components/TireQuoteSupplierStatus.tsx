@@ -24,6 +24,7 @@ export function TireQuoteSupplierStatus({ session, label }: Props) {
   const view = session.selectedView;
   const name = label(session.selected);
   const others = session.otherIssues;
+  const warning = session.result?.warning ?? "";
   const bad = view.kind === "failed" || view.kind === "timeout";
   const Icon = view.kind === "pending" ? Loader2 : view.kind === "ready" ? CheckCircle2 : view.kind === "timeout" ? Clock : AlertTriangle;
   const top = session.selected === "top_price";
@@ -36,12 +37,13 @@ export function TireQuoteSupplierStatus({ session, label }: Props) {
       </p>
       {others.length ? (
         <div className="text-xs text-muted-foreground" data-testid="other-consultations">
-          <p>{top ? "Sources non prises en compte dans la comparaison :" : `Autres consultations — sans effet sur ${name} :`}</p>
+          <p>{top ? "Sources de la comparaison en difficulté :" : `Autres consultations — sans effet sur ${name} :`}</p>
           <ul className="list-disc pl-5">
-            {others.map(o => <li key={o.mode}>{label(o.mode)} : {o.kind === "timeout" ? "délai dépassé" : "indisponible"} — {o.message}</li>)}
+            {others.map(o => <li key={o.mode}>{label(o.mode)} : {o.kind === "timeout" ? "délai dépassé" : "indisponible"}{top ? o.contributes ? ", offres déjà reçues conservées" : ", aucune offre retenue" : ""} — {o.message}</li>)}
           </ul>
         </div>
       ) : null}
+      {view.kind === "ready" && warning ? <p className="text-xs text-muted-foreground" data-testid="quote-warning">{warning}</p> : null}
     </div>
   );
 }

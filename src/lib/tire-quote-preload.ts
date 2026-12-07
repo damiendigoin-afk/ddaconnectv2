@@ -27,7 +27,9 @@ export function dedupeMessages(messages: readonly (string | null | undefined)[])
   return out;
 }
 export type SourceViewKind = "pending" | "ready" | "empty" | "failed" | "timeout";
-export type SourceView = { mode: QuoteSupplierMode; kind: SourceViewKind; short: string; message: string };
+export type SourceView = { mode: QuoteSupplierMode; kind: SourceViewKind; short: string; message: string;
+  /** True when offers of this source were received and feed the comparison despite the issue. */
+  contributes?: boolean };
 const SHORT: Record<SourceViewKind, string> = { pending: "En cours", ready: "Prêt", empty: "Aucune offre", failed: "Indisponible", timeout: "Délai dépassé" };
 const view = (mode: QuoteSupplierMode, kind: SourceViewKind, message = ""): SourceView => ({ mode, kind, short: SHORT[kind], message });
 /** State of ONE consultation, derived only from its own reply: never from another supplier's. */
@@ -87,18 +89,23 @@ export class QuotePreloadSession {
     const state = this.sources.find(s => s.mode === mode);
     return state ? sourceView(state, this.cache.get(mode) ?? null) : null;
   }
-  /** Explicit state of the selected consultation (Top Prix: pending until every source answered). */
-  get selectedView(): SourceView {
-    if (this.selected !== "top_price") return this.viewOf(this.selected) ?? view(this.selected, "failed", "fournisseur indisponible pour ce site.");
+  /** Top Prix state, computed from the sources only: identical whether or not Top Prix is selected. */
+  get topPriceView(): SourceView {
     if (!this.settled) return view("top_price", "pending");
-    const top = this.cache.get("top_price");
     if (this.sources.every(s => s.status === "unavailable")) return view("top_price", "failed", "aucune source n’a répondu.");
-    return top && [top.requested, ...top.grid].some(o => o?.available) ? view("top_price", "ready") : view("top_price", "empty", "aucune offre conforme pour cette dimension et ces indices.");
+    const top = this.cache.get("top_price");
+    return top && [top.requested, ...top.grid].some(o => o?.available) ? view("top_price", "ready")
+      : view("top_price", "empty", "aucune offre conforme pour cette dimension et ces indices.");
+  }
+  /** Explicit state of the selected consultation. */
+  get selectedView(): SourceView {
+    if (this.selected === "top_price") return this.topPriceView;
+    return this.viewOf(this.selected) ?? view(this.selected, "failed", "fournisseur indisponible pour ce site.");
   }
   /** Finished consultations other than the selected one that did not answer normally. */
   get otherIssues(): SourceView[] {
     return this.sources.filter(s => s.mode !== this.selected && s.status === "unavailable")
-      .map(s => sourceView(s, null));
+      .map(s => ({ ...sourceView(s, null), contributes: (s.reply?.offers.length ?? 0) > 0 }));
   }
   cancel() { this.alive = false; }
   select(mode: QuoteSupplierMode) {
@@ -134,7 +141,8 @@ export class QuotePreloadSession {
     const pool = state.mode === "centralepneus" ? [...(state.reply?.offers ?? []), ...this.snapshot.engine.catalog] : state.reply?.offers ?? [];
     this.cache.set(state.mode, directQuoteFromOffers(this.snapshot, pool, state.reply?.warning ?? ""));
     const replies = this.sources.flatMap(s => s.reply?.offers ?? []);
-    const warnings = dedupeMessages(this.sources.filter(s => s.reply?.warning).map(s => `${s.mode} : ${s.reply?.warning}`));
+    const warnings = dedupeMessages(this.sources.filter(s => s.status === "ready" && s.reply?.warning).map(s => `${s.mode} : ${s.reply?.warning}`));
+    // Failed sources are reported once through otherIssues, never repeated in the Top Prix warning.
     const top = buildTopPriceFromOffers(this.snapshot, replies);
     const unclassified = unclassifiedBrands(top.pool.map(o => ({ brand: o.brand, tier: o.tier })), configuredTierMap(this.snapshot.engine.brands));
     const divergent = divergentSourceBrands(this.snapshot.engine.brands, top.pool);

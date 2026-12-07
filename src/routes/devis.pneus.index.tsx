@@ -525,7 +525,7 @@ function TireQuotePage() {
                     {session.sources.map(source => <DropdownMenuRadioItem key={source.mode} value={source.mode}>
                       <span>{supplierLabel(source.mode)}</span><span className="ml-auto text-xs text-muted-foreground">{session.viewOf(source.mode)?.short}</span>
                     </DropdownMenuRadioItem>)}
-                    <DropdownMenuRadioItem value="top_price"><span>Top Prix</span><span className="ml-auto text-xs text-muted-foreground">{session.selected === "top_price" ? session.selectedView.short : session.settled ? "Prêt" : "En cours"}</span></DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="top_price"><span>Top Prix</span><span className="ml-auto text-xs text-muted-foreground">{session.topPriceView.short}</span></DropdownMenuRadioItem>
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -536,7 +536,6 @@ function TireQuotePage() {
 
         {result ? (
           <div className={!session?.canSave ? "space-y-4 print:hidden" : "space-y-4"}>
-            {result.warning && session?.selectedView.kind === "ready" ? <p className="text-xs text-muted-foreground print:hidden">{result.warning}</p> : null}
             <MarginLever value={adjust} onChange={changeMargin} />
 
             <TireQuoteSheet

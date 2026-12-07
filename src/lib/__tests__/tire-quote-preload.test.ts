@@ -75,7 +75,8 @@ describe("Internal quote preload", () => {
     session.start(); await tick();
     expect(session.sources.find(s => s.mode === "faurie")?.status).toBe("unavailable");
     expect(session.result?.grid.some(o => o.available)).toBe(true);
-    expect(session.result?.warning).toContain("Accès refusé");
+    expect(session.result?.warning).not.toContain("Accès refusé");
+    expect(session.otherIssues).toMatchObject([{ mode: "faurie", kind: "failed", message: "Accès refusé", contributes: false }]);
     expect(fetch).toHaveBeenCalledTimes(4);
     session.cancel();
   });
@@ -106,7 +107,8 @@ describe("Internal quote preload", () => {
     expect(session.selectedView.kind).toBe("ready");
     expect(session.result?.pool?.map(o => o.id)).toEqual(["d1"]);
     session.select("top_price");
-    expect(session.result?.warning.match(/indisponible pour cette dimension/g)).toHaveLength(1);
+    expect(session.result?.warning).not.toContain("indisponible pour cette dimension");
+    expect(session.otherIssues.filter(o => o.mode === "centralepneus")).toHaveLength(1);
     expect(fetch).toHaveBeenCalledTimes(3);
     session.cancel();
   });
