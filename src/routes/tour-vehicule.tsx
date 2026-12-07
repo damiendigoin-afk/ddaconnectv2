@@ -11,18 +11,13 @@ import { TourRow } from "@/components/RecentTours";
 import { EMPTY_TOUR_SEARCH, TourSearchForm } from "@/components/TourSearchForm";
 import { fetchRecentOrders, fetchRecentTours } from "@/lib/queries";
 import { refPrefillByVehicle } from "@/lib/refbase";
-import { localDocText } from "@/lib/doc-text.browser";
-import { orScanNeedsRetry } from "@/lib/doc-rules";
-import { blobToDataUrl, compressImage } from "@/lib/photo";
-import { ocrRepairOrder } from "@/lib/ocr.functions";
-import { afterTourEnsure, decideTourScan, parseRepairOrderScan } from "@/lib/or-scan-decision";
+import { afterTourEnsure } from "@/lib/or-scan-decision";
 import { ensureWinmotorDossier } from "@/lib/or-dossier";
 import { useOrScanConfirm } from "@/components/OrScanConfirm";
-import { finishOrScan, prepareOrScan, scanIxellio } from "@/lib/or-scan-flow";
+import { orPhotoSource, readOrScanPhoto } from "@/lib/or-scan-intake";
 import { useSite } from "@/lib/site-context";
 import { useAuth } from "@/lib/auth";
 import { startQuickTour } from "@/lib/quick-tour";
-import { prioritizeRefVehicleIdentity } from "@/lib/refbase";
 
 export const Route = createFileRoute("/tour-vehicule")({
   validateSearch: (search: Record<string, unknown>): { vehicle_id?: string } =>
@@ -67,36 +62,21 @@ function ModuleHome() {
     if (!file) return;
     setScanning(true);
     try {
-      const dataUrl = await blobToDataUrl(await compressImage(file, 1800, 0.9));
-      const res = await ocrRepairOrder({ data: { text: await localDocText(dataUrl, "scan.jpg", orScanNeedsRetry), dataUrl } });
-      if (!res.ok) { toast.error(`${res.error} Saisissez l'immatriculation.`); navigate({ to: "/or/nouveau", search: { plate: "" } }); return; }
-      const scan = parseRepairOrderScan(res.json);
-      const d = decideTourScan({ or_number: scan.or_number, plate: scan.plate });
-      if (d.kind === "none") { toast.error(d.note); navigate({ to: "/or/nouveau", search: { plate: "" } }); return; }
-      // Plaque seule : même journal, Ixellio et écran de vérification ; aucun dossier créé sur une lecture non validée.
-      const orNumber = d.kind === "ensure_or" ? d.or_number : null;
-      const read = { ...scan.data, vehicle: await prioritizeRefVehicleIdentity(scan.data.vehicle) };
-      // Contrôles + journal privé ; confirmation seulement en cas de doute (plaque, marque/modèle, client).
-      const prep = prepareOrScan({ data: read, orNumber: orNumber, trace: res.trace, siteId: site?.id, entry: "tour", userName: displayName || null, dataUrl });
-      let data = prep.data;
-      // Ixellio (serveur, identifiants stockés) dès que la plaque est valide ; jamais bloquant.
-      const ix = await scanIxellio(prep.data, orNumber);
-      // Écran de vérification toujours affiché : les dates restent contrôlables même sans doute.
-      {
-        const c = await confirmScan(data, [...prep.doubts, ...ix.doubts], orNumber, ix.cross);
-        if (!c) { finishOrScan(prep.log, read, null, "cancelled"); toast.message("Lecture annulée : rien n'a été créé."); return; }
-        data = c;
-      }
-      const plate = (data.vehicle["plate"] as string | undefined) ?? null;
+      // Parcours commun (OR ou plaque seule) : lecture, journal privé, Ixellio, écran de vérification avant toute création.
+      const scan = await readOrScanPhoto(await orPhotoSource(file), { siteId: site?.id, entry: "tour", userName: displayName || null, confirm: confirmScan }, { requireIdentifier: true });
+      if (scan.kind === "unreadable") { toast.error(`${scan.error} Saisissez l'immatriculation.`); navigate({ to: "/or/nouveau", search: { plate: "" } }); return; }
+      if (scan.kind === "none") { toast.error("Aucune immatriculation ni OR lisible : saisissez l'immatriculation."); navigate({ to: "/or/nouveau", search: { plate: "" } }); return; }
+      if (scan.kind !== "ok") { toast.message("Lecture annulée : rien n'a été créé."); return; }
+      const { orNumber, plate, data } = scan;
       if (!orNumber) {
-        finishOrScan(prep.log, read, data, "plate_only");
+        scan.finish("plate_only");
         if (!plate) { toast.error("Immatriculation illisible — saisissez-la."); navigate({ to: "/or/nouveau", search: { plate: "" } }); return; }
         const t = await startQuickTour({ plate, userId: user?.id, userName: displayName, siteId: site?.id ?? (profile?.site_id as string | null) ?? null });
         navigate({ to: "/tour/$tourId", params: { tourId: t.id } }); return;
       }
       const r = await ensureWinmotorDossier({ siteId: site?.id ?? null, orNumber, plate, data, userName: displayName || null, site });
       const a = afterTourEnsure(orNumber, plate, r);
-      finishOrScan(prep.log, read, data, a.kind, a.kind === "open" ? a.orId : null);
+      scan.finish(a.kind, a.kind === "open" ? a.orId : null);
       if (a.kind === "open" && r.capture) {
         const orId = a.orId;
         toast.message("Client non identifié : coordonnées en attente de validation.", { action: { label: "Résoudre", onClick: () => navigate({ to: "/or/$orId", params: { orId } }) } });

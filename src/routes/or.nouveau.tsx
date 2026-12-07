@@ -1,6 +1,4 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { localDocText } from "@/lib/doc-text.browser";
-import { orScanNeedsRetry } from "@/lib/doc-rules";
 import { useEffect, useRef, useState } from "react";
 import { Camera, CheckCircle2, FileText, Images, Loader2, PencilLine } from "lucide-react";
 import { toast } from "sonner";
@@ -17,7 +15,12 @@ import { upsertRef } from "@/lib/external-refs";
 
 import { refPrefill, type RefPrefill } from "@/lib/refbase";
 import { blobToDataUrl, compressImage, uploadPhoto } from "@/lib/photo";
-import { ocrRepairOrder } from "@/lib/ocr.functions";
+import { useOrScanConfirm } from "@/components/OrScanConfirm";
+import { useAuth } from "@/lib/auth";
+import { ensureWinmotorDossier } from "@/lib/or-dossier";
+import { interpretEnsure } from "@/lib/or-scan-decision";
+import { readOrScanPhoto } from "@/lib/or-scan-intake";
+import { useSite } from "@/lib/site-context";
 import { guardFirstRegistration } from "@/lib/vehicle-dates";
 
 export const Route = createFileRoute("/or/nouveau")({
@@ -103,6 +106,9 @@ function NewOrder() {
   const fileRef = useRef<HTMLInputElement>(null);
   const [refHit, setRefHit] = useState<RefPrefill | null>(null);
   const [unknownPlate, setUnknownPlate] = useState("");
+  const { site } = useSite();
+  const { displayName } = useAuth();
+  const { confirm: confirmScan, dialog: confirmDialog } = useOrScanConfirm();
 
 
   const set = (k: keyof Form, v: string) => setForm((f) => ({ ...f, [k]: v }));
@@ -147,19 +153,37 @@ function NewOrder() {
       const isPdf = file.type === "application/pdf";
       const blob = isPdf ? file : await compressImage(file, 1800, 0.9);
       const dataUrl = await blobToDataUrl(blob);
-      setDocFile(isPdf ? null : new File([blob], "or.jpg", { type: "image/jpeg" }));
-      const res = await ocrRepairOrder({ data: { text: await localDocText(dataUrl, "or.jpg", orScanNeedsRetry), dataUrl, filename: file.name } });
-      if (!res.ok) {
-        toast.error(`${res.error} Complétez manuellement.`);
+      const doc = isPdf ? null : new File([blob], "or.jpg", { type: "image/jpeg" });
+      setDocFile(doc);
+      // Parcours commun : lecture complète, journal privé (+ photo), Ixellio, écran de vérification avant toute création.
+      const r = await readOrScanPhoto({ dataUrl, filename: file.name }, { siteId: site?.id, entry: "atelier", userName: displayName || null, confirm: confirmScan });
+      if (r.kind === "cancelled") { toast.message("Lecture annulée : rien n'a été créé."); return; }
+      if (r.kind !== "ok") {
+        toast.error(`${r.kind === "unreadable" ? r.error : "Lecture impossible."} Complétez manuellement.`);
         setMode("form");
         return;
       }
-      const parsed = JSON.parse(res.json) as Record<string, Record<string, unknown>> & {
-        uncertain?: string[];
-      };
-      const c = parsed["client"] ?? {};
-      const v = parsed["vehicle"] ?? {};
-      const o = parsed["order"] ?? {};
+      if (r.orNumber) {
+        // OR WinMotor lu : même rapprochement site + n° d'OR que l'Atelier (dossier existant rouvert, jamais doublé).
+        const e = await ensureWinmotorDossier({ siteId: site?.id ?? null, orNumber: r.orNumber, plate: r.plate, data: r.data, userName: displayName || null, site });
+        const a = interpretEnsure(r.orNumber, e);
+        r.finish(a.kind === "open" ? "opened" : "not_opened", a.kind === "open" ? a.orId : null);
+        if (a.kind === "open") {
+          toast.success(a.created ? `Fiche dossier OR WinMotor ${r.orNumber} créée` : `OR ${r.orNumber} déjà connu : fiche existante ouverte`);
+          if (e.conflicts?.length) toast.message("Lecture différente de la fiche existante : rien n'a été remplacé.");
+          if (a.created && doc) {
+            try { await uploadPhoto(doc, `orders/${a.orId}`, { repair_order_id: a.orId, label: "Document OR" }); } catch (err) { console.error(err); }
+          }
+          navigate({ to: "/or/$orId", params: { orId: a.orId } });
+          return;
+        }
+        toast.error(`${a.note} Complétez manuellement.`);
+      } else r.finish("form_prefill");
+      let uncertainRead: unknown = null;
+      try { uncertainRead = (JSON.parse(r.json ?? "{}") as { uncertain?: unknown }).uncertain; } catch { /* lecture sans indication */ }
+      const c = r.data.client;
+      const v = r.data.vehicle;
+      const o = r.data.order;
       setForm({
         account_number: str(c["account_number"]),
         last_name: str(c["last_name"]),
@@ -185,7 +209,7 @@ function NewOrder() {
         entry_at: str(o["entry_at"]).slice(0, 16),
         delivery_at: str(o["delivery_at"]).slice(0, 16),
       });
-      setUncertain(Array.isArray(parsed.uncertain) ? parsed.uncertain : []);
+      setUncertain(Array.isArray(uncertainRead) ? (uncertainRead as string[]) : []);
       setMode("form");
       toast.success("Vérifiez les informations détectées");
       await applyRef(str(v["plate"]));
@@ -386,6 +410,7 @@ function NewOrder() {
   if (mode === "choice") {
     return (
       <AppShell title="Nouvelle intervention" back={{ to: "/tour-vehicule" }}>
+        {confirmDialog}
         <div className="space-y-3">
           <button
             onClick={() => cameraRef.current?.click()}

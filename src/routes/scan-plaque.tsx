@@ -8,11 +8,12 @@ import { IxellioVehicleLookup } from "@/components/IxellioVehicleLookup";
 
 import { supabase } from "@/integrations/supabase/client";
 import { formatPlate, normalizePlate } from "@/lib/plate";
-import { compressImage, blobToDataUrl } from "@/lib/photo";
 import { ocrOrOrPlate } from "@/lib/ocr.functions";
 import { interpretEnsure, isWinmotorOrNumber } from "@/lib/or-scan-decision";
 import { ensureWinmotorDossier } from "@/lib/or-dossier";
-import { handOrScanToAtelier } from "@/lib/or-scan-handoff";
+import { handOrToAtelier } from "@/lib/or-scan-handoff";
+import { orPhotoSource } from "@/lib/or-scan-intake";
+import { orScanNeedsRetry } from "@/lib/doc-rules";
 import { useSite } from "@/lib/site-context";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
@@ -68,7 +69,13 @@ function ScanPlate() {
       navigate({ to: "/or/$orId", params: { orId: a.orId } });
       return true;
     }
-    setNote(a.kind === "needs_plate" ? `OR ${orNumber} inconnu : photographiez l'OR, ou ouvrez-le depuis l'Atelier avec son immatriculation.` : a.note);
+    if (a.kind === "needs_plate") {
+      // OR inconnu : saisie vérifiée de l'Atelier (immatriculation, Ixellio, confirmation), sans photo obligatoire.
+      handOrToAtelier({ orNumber });
+      navigate({ to: "/atelier" });
+      return false;
+    }
+    setNote(a.note);
     return false;
   }
 
@@ -76,14 +83,15 @@ function ScanPlate() {
     setBusy(true);
     setNote(null);
     try {
-      const blob = await compressImage(file, 1400, 0.85);
-      const dataUrl = await blobToDataUrl(blob);
-      const res = await ocrOrOrPlate({ data: { text: await localDocText(dataUrl), dataUrl } });
+      // Même image et même 1re passe OCR que la lecture complète : réutilisées par l'Atelier si un OR est détecté.
+      const { dataUrl } = await orPhotoSource(file);
+      const text = await localDocText(dataUrl);
+      const res = await ocrOrOrPlate({ data: { text, dataUrl } });
       if (res.ok) {
         if (res.or_number && isWinmotorOrNumber(res.or_number)) {
           // OR papier détecté : parcours commun de l'Atelier (lecture complète, photo + journal privés,
           // Ixellio, écran de vérification). Aucun dossier n'est créé depuis cette lecture rapide.
-          handOrScanToAtelier(file);
+          handOrToAtelier({ photo: orScanNeedsRetry(text) ? { dataUrl } : { dataUrl, text } });
           navigate({ to: "/atelier" });
           return;
         }

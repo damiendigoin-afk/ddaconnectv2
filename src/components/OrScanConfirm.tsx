@@ -30,6 +30,7 @@ function OrScanConfirmDialog({ pending, onDone }: { pending: Pending; onDone: (d
   const init = (g: "vehicle" | "client", k: string) => String((pending.data[g] as Record<string, unknown>)[k] ?? "");
   const [vals, setVals] = useState<Record<string, string>>(() => Object.fromEntries(FIELDS.map((f) => [`${f.group}.${f.key}`, init(f.group, f.key)])));
   const [checked, setChecked] = useState(false);
+  const [orNum, setOrNum] = useState(pending.orNumber ?? "");
   const ix = pending.ix;
   const readMec = isoDay(pending.data.vehicle["first_registration"]) ?? "";
   // MEC : lue sur l'OR, sinon Ixellio (si VIN cohérent) ; un conflit exige un choix explicite.
@@ -61,7 +62,7 @@ function OrScanConfirmDialog({ pending, onDone }: { pending: Pending; onDone: (d
   const flagged = new Set(pending.doubts.map((d) => d.field));
 
   function submit() {
-    const r = resolveOrConfirm(pending, { vals, checked, vin, vinSource, vinEdited, source, mec, mecSource, mecChoice, delivery });
+    const r = resolveOrConfirm(pending, { vals, checked, vin, vinSource, vinEdited, source, mec, mecSource, mecChoice, delivery, ...(pending.orNumber ? { orNumber: orNum } : {}) });
     if (!r.ok) { if (r.needsCheck) setShowCheck(true); setErr(r.error); return; }
     onDone(r.data);
   }
@@ -81,6 +82,14 @@ function OrScanConfirmDialog({ pending, onDone }: { pending: Pending; onDone: (d
             </li>
           ))}
         </ul>
+        {pending.orNumber ? (
+          <label className="block text-xs font-bold">
+            N° OR WinMotor
+            <input value={orNum} inputMode="numeric" onChange={(e) => setOrNum(e.target.value)}
+              className="mt-1 w-full rounded-md border-2 border-border bg-card px-2 py-2 text-sm font-normal outline-none focus:border-brand" />
+            <span className="mt-0.5 block text-[11px] font-normal text-muted-foreground">Corrigez-le s'il a été mal lu : le dossier est recherché avec ce numéro, jamais créé en double.</span>
+          </label>
+        ) : null}
         <div className="grid grid-cols-2 gap-2">
           {FIELDS.map((f) => {
             const id = `${f.group}.${f.key}`;

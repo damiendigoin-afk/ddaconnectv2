@@ -1,6 +1,4 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { localDocText } from "@/lib/doc-text.browser";
-import { orScanNeedsRetry } from "@/lib/doc-rules";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Camera, ChevronRight, CircleDot, ClipboardCheck, Gauge, Search, History, Loader2, Server } from "lucide-react";
@@ -10,24 +8,20 @@ import { supabase } from "@/integrations/supabase/client";
 import { useModuleAccess } from "@/lib/module-access";
 import { useSite } from "@/lib/site-context";
 import { formatPlate } from "@/lib/plate";
-import { compressImage, blobToDataUrl } from "@/lib/photo";
-import { ocrRepairOrder } from "@/lib/ocr.functions";
 import {
   CONFLICT_LABELS,
   decideOrScan,
   interpretEnsure,
   isWinmotorOrNumber,
-  parseRepairOrderScan,
-  type DossierConflict,
+    type DossierConflict,
   type DossierData,
 } from "@/lib/or-scan-decision";
 import { applyDossierConflict, ensureWinmotorDossier } from "@/lib/or-dossier";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
-import { prioritizeRefVehicleIdentity } from "@/lib/refbase";
 import { useOrScanConfirm } from "@/components/OrScanConfirm";
-import { takeOrScanHandoff } from "@/lib/or-scan-handoff";
-import { finishOrScan, prepareOrScan, scanIxellio } from "@/lib/or-scan-flow";
+import { takeOrHandoff } from "@/lib/or-scan-handoff";
+import { orPhotoSource, readOrScanPhoto, verifyManualOr, type OrIntakeCtx, type OrScanSource } from "@/lib/or-scan-intake";
 import { checkPlate } from "@/lib/or-scan-validate";
 
 export const Route = createFileRoute("/atelier/")({
@@ -59,7 +53,7 @@ function AtelierHub() {
   const [orNote, setOrNote] = useState<string | null>(null);
   const [needPlate, setNeedPlate] = useState(false);
   const [plateIn, setPlateIn] = useState("");
-  const [lastScan, setLastScan] = useState<ReturnType<typeof parseRepairOrderScan> | null>(null);
+  const [lastScan, setLastScan] = useState<{ or_number: string | null; plate: string | null; data: DossierData } | null>(null);
   const [conflicts, setConflicts] = useState<{ orId: string; items: DossierConflict[] } | null>(null);
   const [scanning, setScanning] = useState(false);
   const [plateChecked, setPlateChecked] = useState(false);
@@ -125,49 +119,39 @@ function AtelierHub() {
       const data: DossierData | null = typed && pc === "atypical"
         ? { ...(base ?? { client: {}, order: {} , vehicle: {} }), vehicle: { ...(base?.vehicle ?? {}), plate: typed, plate_confirmed: true } }
         : base;
-      await ensureAndOpen(n, typed, data);
+      if (!typed) { await ensureAndOpen(n, null, data); return; }
+      // Nouvelle identification saisie (OR inconnu + immatriculation) : même vérification que le scan, sans photo.
+      const v = await verifyManualOr(n, typed, data, intakeCtx());
+      if (v.kind !== "ok") { setOrNote("Vérification annulée : rien n'a été créé."); return; }
+      if (v.orNumber && v.orNumber !== n) setOrNum(v.orNumber);
+      const orId = await ensureAndOpen(v.orNumber ?? n, v.plate ? formatPlate(v.plate) : typed, v.data);
+      v.finish(orId ? "opened" : "not_opened", orId);
     } finally {
       setScanning(false);
     }
   }
 
-  async function scanPhoto(file: File) {
+  const intakeCtx = (): OrIntakeCtx => ({ siteId: site?.id, entry: "atelier", userName: displayName || null, confirm: confirmScan });
+
+  async function scanPhoto(src: File | OrScanSource) {
     setScanning(true);
     setOrNote(null);
     setConflicts(null);
     try {
-      const blob = await compressImage(file, 1800, 0.9);
-      const dataUrl = await blobToDataUrl(blob);
-      // Lecture complète de l'OR papier (comme la V2) : OCR/règles d'abord, IA seulement si autorisée.
-      const res = await ocrRepairOrder({ data: { text: await localDocText(dataUrl, "or.jpg", orScanNeedsRetry), dataUrl } });
-      if (!res.ok) {
-        setOrNote(`${res.error} Saisissez le numéro manuellement.`);
-        return;
-      }
-      const parsed = parseRepairOrderScan(res.json);
-      const read = { ...parsed.data, vehicle: await prioritizeRefVehicleIdentity(parsed.data.vehicle) };
-      // Contrôles déterministes + journal privé ; confirmation demandée seulement en cas de doute.
-      const prep = prepareOrScan({ data: read, orNumber: parsed.or_number, trace: res.trace, siteId: site?.id, entry: "atelier", userName: displayName || null, dataUrl });
-      let data = prep.data;
-      // Ixellio (serveur, identifiants stockés) dès que la plaque est valide ; jamais bloquant.
-      const ix = await scanIxellio(prep.data, parsed.or_number);
-      // Écran de vérification toujours affiché : les dates restent contrôlables même sans doute.
-      {
-        const c = await confirmScan(data, [...prep.doubts, ...ix.doubts], parsed.or_number, ix.cross);
-        if (!c) { finishOrScan(prep.log, read, null, "cancelled"); setOrNote("Lecture annulée : rien n'a été créé."); return; }
-        data = c;
-      }
-      const scan = { ...parsed, data, plate: (data.vehicle["plate"] as string | undefined) ?? null };
-      const plate = scan.plate ? formatPlate(scan.plate) : null;
-      setLastScan(scan);
-      if (scan.or_number) setOrNum(scan.or_number);
+      // Parcours commun : lecture complète, journal privé, Ixellio, écran de vérification (rien n'est créé avant).
+      const r = await readOrScanPhoto(src instanceof File ? await orPhotoSource(src) : src, intakeCtx());
+      if (r.kind === "unreadable") { setOrNote(`${r.error} Saisissez le numéro manuellement.`); return; }
+      if (r.kind !== "ok") { setOrNote("Lecture annulée : rien n'a été créé."); return; }
+      const plate = r.plate ? formatPlate(r.plate) : null;
+      setLastScan({ or_number: r.orNumber, plate: r.plate, data: r.data });
+      if (r.orNumber) setOrNum(r.orNumber);
       if (plate) setPlateIn(plate);
-      const d = decideOrScan({ or_number: scan.or_number, plate });
+      const d = decideOrScan({ or_number: r.orNumber, plate });
       if (d.kind === "ensure") {
-        const orId = await ensureAndOpen(d.or_number, d.plate, scan.data);
-        finishOrScan(prep.log, read, data, orId ? "opened" : "not_opened", orId);
-      } else if (d.kind === "plate") { finishOrScan(prep.log, read, data, "plate_only"); navigate({ to: "/scan-plaque", search: { plate: d.plate, note: d.note ?? undefined } }); }
-      else { finishOrScan(prep.log, read, data, "no_or"); setOrNote(d.note); }
+        const orId = await ensureAndOpen(d.or_number, d.plate, r.data);
+        r.finish(orId ? "opened" : "not_opened", orId);
+      } else if (d.kind === "plate") { r.finish("plate_only"); navigate({ to: "/scan-plaque", search: { plate: d.plate, note: d.note ?? undefined } }); }
+      else { r.finish("no_or"); setOrNote(d.note); }
     } catch (e) {
       console.error(e);
       setOrNote("Analyse impossible. Saisissez le numéro manuellement.");
@@ -178,8 +162,13 @@ function AtelierHub() {
 
   // Photo d'OR transmise par « Scanner OR / plaque » : même parcours que le bouton caméra ci-dessous.
   useEffect(() => {
-    const f = takeOrScanHandoff();
-    if (f) void scanPhoto(f);
+    const h = takeOrHandoff();
+    if (!h) return;
+    if ("photo" in h) { void scanPhoto(h.photo); return; }
+    // OR inconnu saisi depuis l'accueil : même saisie manuelle vérifiée qu'ici.
+    setOrNum(h.orNumber);
+    setNeedPlate(true);
+    setOrNote(`OR ${h.orNumber} inconnu : saisissez l'immatriculation du véhicule pour l'identifier.`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

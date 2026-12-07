@@ -29,6 +29,8 @@ export type OrConfirmState = {
   mecSource: string;
   mecChoice: "" | "or" | "ixellio" | "none";
   delivery: string;
+  /** N° d'OR affiché à l'écran (corrigeable) ; absent = n° lu conservé. */
+  orNumber?: string;
 };
 
 export type OrConfirmInput = { data: OrScanData; doubts: OrScanDoubt[]; orNumber: string | null; ix: IxellioCross | null };
@@ -69,7 +71,14 @@ export function resolveOrConfirm(p: OrConfirmInput, s: OrConfirmState, today = n
   if (s.mec) { vehicle["first_registration"] = s.mec; vehicle["first_registration_source"] = s.mecSource; } else { vehicle["first_registration"] = null; delete vehicle["first_registration_source"]; }
   if (s.delivery) vehicle["delivery_date"] = s.delivery; else delete vehicle["delivery_date"];
   // 4) Recalcul des doutes sur les valeurs finales ; seuls plaque/client/marque-modèle exigent la case.
-  const again = assessOrScan({ data: { ...p.data, vehicle, client }, orNumber: p.orNumber });
+  // N° d'OR corrigé : il remplace le n° lu pour les contrôles et pour le rapprochement site + n° d'OR.
+  let orNumber = p.orNumber;
+  if (p.orNumber && s.orNumber !== undefined) {
+    orNumber = s.orNumber.replace(/\s/g, "");
+    if (!/^\d{3,8}$/.test(orNumber)) return { ok: false, error: "Numéro d'OR WinMotor invalide (3 à 8 chiffres)." };
+  }
+  const order = orNumber ? { ...p.data.order, or_number: orNumber } : p.data.order;
+  const again = assessOrScan({ data: { ...p.data, order, vehicle, client }, orNumber });
   const plateDoubtLeft = !plateEdited && p.doubts.some((d) => d.code === "plate_two_readings");
   if ((again.doubts.some(isGenericDoubt) || plateDoubtLeft) && !s.checked) return { ok: false, error: "Corrigez les valeurs signalées ou cochez « J'ai vérifié ces valeurs ».", needsCheck: true };
   // Ixellio muet (indisponible ou véhicule inconnu) : aucun croisement possible => validation manuelle explicite.

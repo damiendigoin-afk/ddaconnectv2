@@ -1,16 +1,19 @@
-/**
- * Relais en mémoire d'une photo d'OR vers le parcours commun de l'Atelier (lecture complète,
- * journal privé, Ixellio, écran de vérification). Usage unique : la photo n'est jamais persistée ici.
- */
-let pending: File | null = null;
+import type { OrScanSource } from "./or-scan-intake";
 
-export function handOrScanToAtelier(file: File): void {
-  pending = file;
+/**
+ * Relais en mémoire vers le parcours commun de l'Atelier : photo d'OR à lire, ou n° d'OR inconnu
+ * à identifier par saisie. Usage unique, rien n'est persisté ici.
+ */
+export type OrHandoff = { photo: OrScanSource } | { orNumber: string };
+let pending: OrHandoff | null = null;
+
+export function handOrToAtelier(h: OrHandoff): void {
+  pending = h;
 }
 
-/** Récupère la photo en attente et vide le relais (un seul traitement, même en double montage). */
-export function takeOrScanHandoff(): File | null {
-  const f = pending;
+/** Récupère la demande en attente et vide le relais (un seul traitement, même en double montage). */
+export function takeOrHandoff(): OrHandoff | null {
+  const h = pending;
   pending = null;
-  return f;
+  return h;
 }
