@@ -12,6 +12,7 @@ import { compressImage, blobToDataUrl } from "@/lib/photo";
 import { ocrOrOrPlate } from "@/lib/ocr.functions";
 import { interpretEnsure, isWinmotorOrNumber } from "@/lib/or-scan-decision";
 import { ensureWinmotorDossier } from "@/lib/or-dossier";
+import { handOrScanToAtelier } from "@/lib/or-scan-handoff";
 import { useSite } from "@/lib/site-context";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
@@ -58,16 +59,16 @@ function ScanPlate() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initial.plate]);
 
-  async function openWinmotor(orNumber: string, platePart: string | null): Promise<boolean> {
-    const typed = platePart ?? (normalizePlate(plate) ? plate : null);
-    const r = await ensureWinmotorDossier({ siteId: site?.id ?? null, orNumber, plate: typed, userName: displayName || null });
+  /** N° d'OR saisi : ouvre un dossier déjà connu ; sans immatriculation, rien n'est créé ici. */
+  async function openWinmotor(orNumber: string): Promise<boolean> {
+    const r = await ensureWinmotorDossier({ siteId: site?.id ?? null, orNumber, plate: null, userName: displayName || null });
     const a = interpretEnsure(orNumber, r);
     if (a.kind === "open") {
       if (a.created) toast.success(`Fiche dossier OR WinMotor ${orNumber} créée`);
       navigate({ to: "/or/$orId", params: { orId: a.orId } });
       return true;
     }
-    setNote(a.kind === "needs_plate" ? `${a.note} Saisissez-la ci-dessous puis relancez avec le n° d'OR depuis l'Atelier.` : a.note);
+    setNote(a.kind === "needs_plate" ? `OR ${orNumber} inconnu : photographiez l'OR, ou ouvrez-le depuis l'Atelier avec son immatriculation.` : a.note);
     return false;
   }
 
@@ -79,12 +80,14 @@ function ScanPlate() {
       const dataUrl = await blobToDataUrl(blob);
       const res = await ocrOrOrPlate({ data: { text: await localDocText(dataUrl), dataUrl } });
       if (res.ok) {
-        if (res.plate) setPlate(formatPlate(res.plate));
         if (res.or_number && isWinmotorOrNumber(res.or_number)) {
-          // Fiche dossier DDA locale ouverte ou créée (clé site + n° OR WinMotor), puis ouverte.
-          if (await openWinmotor(res.or_number, res.plate ? formatPlate(res.plate) : null)) return;
+          // OR papier détecté : parcours commun de l'Atelier (lecture complète, photo + journal privés,
+          // Ixellio, écran de vérification). Aucun dossier n'est créé depuis cette lecture rapide.
+          handOrScanToAtelier(file);
+          navigate({ to: "/atelier" });
+          return;
         }
-        if (res.plate) await search(res.plate);
+        if (res.plate) { setPlate(formatPlate(res.plate)); await search(res.plate); }
       } else {
         setNote(`${res.error} Saisissez la plaque manuellement.`);
       }
@@ -100,7 +103,7 @@ function ScanPlate() {
     // N° d'OR WinMotor (chiffres uniquement) : ouverture directe du dossier OR.
     const raw = value.trim();
     if (isWinmotorOrNumber(raw)) {
-      await openWinmotor(raw, null);
+      await openWinmotor(raw);
       return;
     }
     const norm = normalizePlate(value);

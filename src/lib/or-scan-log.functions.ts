@@ -64,18 +64,21 @@ export const recordOrScan = createServerFn({ method: "POST" })
         const path = `${data.siteId}/${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}.${m[1] === "image/png" ? "png" : m[1] === "image/webp" ? "webp" : "jpg"}`;
         const up = await supabaseAdmin.storage.from(BUCKET).upload(path, bytes, { contentType: m[1]!, upsert: false });
         if (!up.error) photo_path = path;
+        else console.error("or_scan photo upload failed", { site: data.siteId, entry: data.entry, status: (up.error as { statusCode?: string }).statusCode ?? null });
       } catch {
-        console.error("or_scan photo upload failed");
+        console.error("or_scan photo upload failed", { site: data.siteId, entry: data.entry });
       }
     }
+    // Photo attendue mais non conservée : visible dans le journal gérant, sans aucune donnée lue.
+    const missing = [...(data.trace.missing ?? []), ...(data.dataUrl && !photo_path ? ["journal:photo_non_conservee"] : [])];
     const { data: row, error } = await context.supabase.from("or_scan_logs").insert({
       site_id: data.siteId, user_id: context.userId, user_name: data.userName ?? null, entry: data.entry,
       or_number: data.orNumber ?? null, photo_path, local_text_len: data.trace.local_text_len ?? null,
-      route: data.trace.route ?? null, ai_calls: data.trace.ai_calls ?? null, missing: data.trace.missing ?? [],
+      route: data.trace.route ?? null, ai_calls: data.trace.ai_calls ?? null, missing,
       rules_fields: (data.trace.rules_fields ?? null) as never, read_fields: (data.readFields ?? null) as never,
       doubts: (data.doubts ?? []) as never,
     }).select("id").single();
-    if (error) console.error("or_scan log insert failed");
+    if (error) console.error("or_scan log insert failed", { site: data.siteId, entry: data.entry, code: error.code ?? null });
     void purgeExpired();
     return { id: (row?.id as string | undefined) ?? null };
   });

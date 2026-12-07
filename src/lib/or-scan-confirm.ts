@@ -72,6 +72,10 @@ export function resolveOrConfirm(p: OrConfirmInput, s: OrConfirmState, today = n
   const again = assessOrScan({ data: { ...p.data, vehicle, client }, orNumber: p.orNumber });
   const plateDoubtLeft = !plateEdited && p.doubts.some((d) => d.code === "plate_two_readings");
   if ((again.doubts.some(isGenericDoubt) || plateDoubtLeft) && !s.checked) return { ok: false, error: "Corrigez les valeurs signalées ou cochez « J'ai vérifié ces valeurs ».", needsCheck: true };
+  // Ixellio muet (indisponible ou véhicule inconnu) : aucun croisement possible => validation manuelle explicite.
+  if (ix && (ix.status === "unavailable" || ix.status === "not_found") && !s.checked) {
+    return { ok: false, error: `${ix.status === "not_found" ? "Ixellio ne connaît pas cette immatriculation" : "Ixellio indisponible"} : vérifiez l'immatriculation sur le véhicule puis cochez « J'ai vérifié ces valeurs ».`, needsCheck: true };
+  }
   const out = { ...again.data.vehicle };
   if (s.checked && checkPlate(out["plate"]) === "atypical") out["plate_confirmed"] = true;
   return { ok: true, data: { ...again.data, vehicle: out } };

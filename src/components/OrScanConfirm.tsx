@@ -43,7 +43,7 @@ function OrScanConfirmDialog({ pending, onDone }: { pending: Pending; onDone: (d
   const [vin, setVin] = useState<string>(() => readVinNorm.vin ?? readVinNorm.candidate ?? (ixFillsVin ? ix!.ixVin! : ""));
   const [vinSource, setVinSource] = useState<string>(() => ixFillsVin ? "ixellio" : "ocr_or");
   const [vinEdited, setVinEdited] = useState(false);
-  const needsCheckInit = pending.doubts.some(isGenericDoubt);
+  const needsCheckInit = pending.doubts.some(isGenericDoubt) || ix?.status === "unavailable" || ix?.status === "not_found";
   const [showCheck, setShowCheck] = useState(needsCheckInit);
   function chooseSource(k: VehicleSourceChoice) {
     if (!ix) return;

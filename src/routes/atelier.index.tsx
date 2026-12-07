@@ -2,7 +2,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { localDocText } from "@/lib/doc-text.browser";
 import { orScanNeedsRetry } from "@/lib/doc-rules";
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Camera, ChevronRight, CircleDot, ClipboardCheck, Gauge, Search, History, Loader2, Server } from "lucide-react";
 
 import { AppShell } from "@/components/AppShell";
@@ -26,6 +26,7 @@ import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
 import { prioritizeRefVehicleIdentity } from "@/lib/refbase";
 import { useOrScanConfirm } from "@/components/OrScanConfirm";
+import { takeOrScanHandoff } from "@/lib/or-scan-handoff";
 import { finishOrScan, prepareOrScan, scanIxellio } from "@/lib/or-scan-flow";
 import { checkPlate } from "@/lib/or-scan-validate";
 
@@ -174,6 +175,13 @@ function AtelierHub() {
       setScanning(false);
     }
   }
+
+  // Photo d'OR transmise par « Scanner OR / plaque » : même parcours que le bouton caméra ci-dessous.
+  useEffect(() => {
+    const f = takeOrScanHandoff();
+    if (f) void scanPhoto(f);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const cls = "flex items-center gap-4 rounded-xl border-2 border-border bg-card px-4 py-4 active:scale-[0.99]";
 
