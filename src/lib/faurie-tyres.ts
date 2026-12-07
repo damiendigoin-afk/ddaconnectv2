@@ -44,6 +44,9 @@ export function faurieTyreOffers(
         model: a.designation ?? "",
         size: sizeTxt ? normalizeTireSize(sizeTxt) : "",
         purchase_price_ht: a.purchase.amount,
+        // Catalogue HT de la même référence : tarif de référence d'affichage uniquement, jamais un prix de vente DDA.
+        reference_price_ht: a.catalogue?.taxBasis === "HT" ? a.catalogue.amount : null,
+        reference_source: "tarif catalogue Faurie AutoConnect",
         price_kind: "purchase_ht",
         mount_price_ttc: 0,
         source: "Faurie AutoConnect (prix d'achat HT, compte Castels)",

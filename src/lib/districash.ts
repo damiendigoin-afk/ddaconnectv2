@@ -42,6 +42,8 @@ export type DistricashRow = {
   code: string;
   ean: string | null;
   purchaseHt: number | null;
+  /** Tarif de vente public HT de la même ligne (data-filtreprixvente) : référence d'affichage, jamais un prix d'achat. */
+  referenceHt?: number | null;
   availability: DistricashAvailability;
   /** Fiche produit exacte lue sur l'ancre de la ligne (jamais construite). */
   productUrl: string | null;
@@ -153,6 +155,7 @@ export function parseDistricashSearch(html: string): DistricashRow[] {
       code: attr(open, "data-filtrecodearticle") ?? "",
       ean: attr(open, "data-ean"),
       purchaseHt: parsePrice(attr(open, "data-filtreprixachat")),
+      referenceHt: parsePrice(attr(open, "data-filtreprixvente")),
       availability: availabilityOf(inner, attr(open, "data-dispo-type")),
       productUrl: productUrlOf(inner),
       family: attr(open, "data-filtresous-familles-lib"),
@@ -250,6 +253,8 @@ export function districashRowsToOffers(
       model: r.label,
       size: d.size,
       purchase_price_ht: r.purchaseHt,
+      reference_price_ht: r.referenceHt ?? null,
+      reference_source: "tarif de vente public Districash",
       price_kind: "purchase_ht",
       mount_price_ttc: 0,
       source: "Districash (prix d'achat portail)",

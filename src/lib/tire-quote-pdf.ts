@@ -10,12 +10,12 @@
  */
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { faurieOfferRef, isFaurieOffer } from "@/lib/faurie-portal-link";
-import { hiddenEntrySlots } from "@/lib/tire-quote-entry-visibility";
+import { clientVisibleOffers, hiddenEntrySlots } from "@/lib/tire-quote-entry-visibility";
 
 import ddaRenaultLogo from "@/assets/dda-renault-logo.jpeg.asset.json";
 import { GROUP_LABEL, siteHeader, type Site } from "@/lib/sites";
 import { MOUNT_LABEL, type SevenOffer } from "@/lib/tires";
-import { offerPriceLines, UNIT_HT_LABEL } from "@/lib/tire-quote-display";
+import { discountNote, offerDiscount, offerPriceLines, unitSellTtc, UNIT_HT_LABEL } from "@/lib/tire-quote-display";
 
 export type TireQuotePdfHeader = {
   site: Site | null;
@@ -322,6 +322,8 @@ export async function buildTireQuotePdf(
       : o?.unavailableReason || "Non disponible", regular, 8, GREY);
     return lines;
   };
+  // Pied de carte : prix unitaire TTC ajouté ; badge remise + tarif de référence seulement si une remise existe.
+  const footerFor = (cells: { offer: SevenOffer | null }[]) => (cells.some((c) => c.offer && offerDiscount(c.offer)) ? 93 : 67);
   const drawCard = (o: SevenOffer | null, lines: ContentLine[], x: number, width: number, height: number,
     label: string, color: Rgb, icon: "sun" | "snow" | null, final: boolean) => {
     const top = y;
@@ -335,6 +337,14 @@ export async function buildTireQuotePdf(
     if (!final) return;
     if (o?.available) {
       const pl = offerPriceLines(o);
+      const discount = offerDiscount(o);
+      if (discount) {
+        const badgeW = bold.widthOfTextAtSize(discount.label, 8) + 10;
+        page.drawRectangle({ x: x + 12, y: bottom + 77, width: badgeW, height: 13, color: YELLOW });
+        draw(page, discount.label, x + 17, bottom + 80.5, { font: bold, size: 8 });
+        draw(page, `Tarif de référence ${euro(discount.referenceTtc)} TTC / pneu`, x + 12, bottom + 67, { font: regular, size: 7.5, color: GREY });
+      }
+      draw(page, `Prix unitaire TTC / pneu : ${euro(unitSellTtc(o))}`, x + 12, bottom + 55, { font: bold, size: 8.5 });
       draw(page, `${UNIT_HT_LABEL} : ${euro(pl.unitSellHt)}`, x + 12, bottom + 44, { font: bold, size: 8.5 });
       draw(page, `Montage (main-d'oeuvre) : ${pl.mountTtc == null ? "non paramétré" : `${euro(pl.mountTtc)} TTC`}`,
         x + 12, bottom + 33, { font: regular, size: 7.5, color: GREY });
@@ -350,12 +360,13 @@ export async function buildTireQuotePdf(
   }[]) => {
     const remaining = cells.map((cell) => ({ ...cell, lines: contentFor(cell.offer, cell.width) }));
     let continuation = false;
+    const footH = footerFor(cells);
     while (remaining.some((cell) => cell.lines.length)) {
-      const fullH = Math.max(96, 36 + Math.max(...remaining.map((c) => c.lines.length)) * lineH + 55);
+      const fullH = Math.max(96, 36 + Math.max(...remaining.map((c) => c.lines.length)) * lineH + footH);
       if (y - bandH - 6 - fullH < bottomLimit && y !== continuationTop) nextPage();
-      const capacity = Math.max(1, Math.floor((y - bottomLimit - bandH - 6 - 36 - 55) / lineH));
+      const capacity = Math.max(1, Math.floor((y - bottomLimit - bandH - 6 - 36 - footH) / lineH));
       const count = Math.min(capacity, Math.max(...remaining.map((c) => c.lines.length)));
-      const rowH = Math.max(96, 36 + count * lineH + 55);
+      const rowH = Math.max(96, 36 + count * lineH + footH);
       page.drawRectangle({ x: M, y: y - bandH, width: innerW, height: bandH, color: band });
       page.drawRectangle({ x: M, y: y - bandH, width: 4, height: bandH, color: YELLOW });
       draw(page, `${label}${continuation ? " - SUITE" : ""}`, M + 12, y - bandH + 4.5, { font: bold, size: 8, color: PAPER });
@@ -387,8 +398,9 @@ export async function buildTireQuotePdf(
     label: extra.title || "MARQUE DEMANDÉE", color: GREY, icon: null }]);
 
   /* ------------------------------- Mentions ------------------------------ */
-  if (y < 100) nextPage();
-  y = Math.min(y, 108);
+  const remiseNote = discountNote(clientVisibleOffers(offers));
+  if (y < (remiseNote ? 110 : 100)) nextPage();
+  y = Math.min(y, remiseNote ? 118 : 108);
   page.drawLine({ start: { x: M, y: y - 2 }, end: { x: rightX, y: y - 2 }, thickness: 1, color: BLACK });
   y -= 16;
   draw(page, `Totaux TTC ${MOUNT_LABEL} compris. Prix unitaire HT par pneu hors montage.`, M, y, { font: bold, size: 9.5 });
@@ -401,6 +413,10 @@ export async function buildTireQuotePdf(
     { font: regular, size: 7.5, color: GREY, maxWidth: innerW },
   );
   y -= 10;
+  if (remiseNote) {
+    draw(page, remiseNote, M, y, { font: regular, size: 7.5, color: GREY, maxWidth: innerW });
+    y -= 10;
+  }
   draw(page, "Aucune autre prestation n'est incluse dans ces montants.", M, y, {
     font: regular,
     size: 7.5,

@@ -35,3 +35,42 @@ export function euroFr(v: number | null | undefined): string {
 }
 
 export const UNIT_HT_LABEL = "Prix de vente unitaire HT / pneu";
+
+export type OfferDiscount = {
+  /** Remise en %, arrondie à 1 décimale, toujours > 0. */
+  pct: number;
+  label: string;
+  /** Tarif de référence d'UN pneu, TTC, hors montage. */
+  referenceTtc: number;
+  source: string;
+};
+
+const cents = (n: number) => Math.round(n * 100) / 100;
+
+/** Prix de vente d'UN pneu TTC, hors montage (affichage : HT du moteur × 1,20). */
+export function unitSellTtc(o: SevenOffer): number | null {
+  const unit = offerPriceLines(o).unitSellHt;
+  return unit == null ? null : cents(unit * 1.2);
+}
+
+/**
+ * Remise affichée au client : écart entre le tarif de référence enregistré avec l'offre et le prix de vente DDA,
+ * même base (HT, un pneu, hors montage). Rien si la référence manque, n'a pas de source ou n'est pas supérieure.
+ */
+export function offerDiscount(o: SevenOffer): OfferDiscount | null {
+  if (!o.available) return null;
+  const ref = Number(o.referenceUnitHt);
+  const sell = offerPriceLines(o).unitSellHt;
+  const source = (o.referenceSource ?? "").trim();
+  if (o.referenceUnitHt == null || !Number.isFinite(ref) || ref <= 0 || sell == null || sell <= 0 || !source) return null;
+  const pct = Math.round(((ref - sell) / ref) * 1000) / 10;
+  if (!(pct > 0)) return null;
+  return { pct, label: `Remise de ${pct.toFixed(1).replace(".", ",")} %`, referenceTtc: cents(ref * 1.2), source };
+}
+
+/** Mention client : périmètre de la remise et origine des tarifs de référence des offres remisées affichées. */
+export function discountNote(visible: SevenOffer[]): string | null {
+  const sources = [...new Set(visible.map((o) => offerDiscount(o)?.source).filter((x): x is string => !!x))];
+  if (!sources.length) return null;
+  return `Remise calculée sur le pneu seul, hors montage. Tarif de référence : ${sources.join(" ; ")}.`;
+}

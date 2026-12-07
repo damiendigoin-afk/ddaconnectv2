@@ -6,7 +6,7 @@
  */
 import type { SevenOffer } from "@/lib/tires";
 import { MOUNT_LABEL } from "@/lib/tires";
-import { offerPriceLines } from "@/lib/tire-quote-display";
+import { discountNote, offerDiscount, offerPriceLines, unitSellTtc } from "@/lib/tire-quote-display";
 import { GROUP_LABEL, siteHeader, type Site } from "@/lib/sites";
 import ddaRenaultLogo from "@/assets/dda-renault-logo.jpeg.asset.json";
 import { clientOrderedOffers } from "@/lib/tire-quote-entry-visibility";
@@ -140,6 +140,17 @@ export function TireQuoteDocument({
               </td>
               <td className={`${cell} text-right font-bold`}>
                 {o.available ? euro(offerPriceLines(o).unitSellHt) : "—"}
+                {o.available ? <div className="font-normal">{euro(unitSellTtc(o))} TTC / pneu</div> : null}
+                {offerDiscount(o) ? (
+                  <>
+                    <div className="mt-1 inline-block bg-[#ffcc00] px-1 text-[8pt] font-bold [print-color-adjust:exact]">
+                      {offerDiscount(o)?.label}
+                    </div>
+                    <div className="text-[7.5pt] font-normal">
+                      Tarif de référence {euro(offerDiscount(o)?.referenceTtc)} TTC / pneu
+                    </div>
+                  </>
+                ) : null}
               </td>
               <td className={`${cell} text-right`}>
                 {o.available ? euro(o.mountTtc) : "—"}
@@ -156,6 +167,9 @@ export function TireQuoteDocument({
         Total TTC pour {header.quantity} pneu{header.quantity > 1 ? "s" : ""} — {MOUNT_LABEL} compris. Prix
         unitaire HT par pneu hors montage.
       </p>
+      {discountNote(clientOrderedOffers(offers)) ? (
+        <p className="mt-1 text-[8pt] leading-snug">{discountNote(clientOrderedOffers(offers))}</p>
+      ) : null}
       <p className="mt-1 text-[8pt] leading-snug">
         Prix indicatifs sous réserve de disponibilité au moment de la commande. Devis valable 15
         jours. Aucune autre prestation n'est incluse dans ces montants.

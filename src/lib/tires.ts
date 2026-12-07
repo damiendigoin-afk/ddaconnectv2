@@ -587,6 +587,13 @@ export type SevenOffer = {
   unitSourceHt: number | null;
   /** Prix public TTC affiché par la source (audit), si la source est publique. */
   unitPublicTtc?: number | null;
+  /**
+   * Tarif de référence unitaire HT d'UN pneu, hors montage, lu chez le fournisseur avec l'offre (jamais recalculé
+   * ensuite) : sert uniquement à afficher la remise sur les documents client. Absent = aucune remise affichée.
+   */
+  referenceUnitHt?: number | null;
+  /** Origine du tarif de référence, imprimée sur le document client. */
+  referenceSource?: string | null;
   marginHt: number | null;
   unitSellHt: number | null;
   tiresHt: number | null;
@@ -679,6 +686,20 @@ export function priceTireLine(args: {
   return { unitSellHt, tiresHt, tiresTtc, mountTtc, totalHt, totalVat: round2(totalTtc - totalHt), totalTtc };
 }
 
+/**
+ * Tarif de référence porté par l'offre consultée : valeur lue chez le fournisseur (reference_price_ht), ou prix
+ * public lu pour une source publique. Rien pour le catalogue local ni pour une offre sans tarif lu.
+ */
+function referenceOf(offer: TireOffer, sourceHt: number): { referenceUnitHt: number | null; referenceSource: string | null } {
+  const extra = offer as { reference_price_ht?: unknown; reference_source?: unknown };
+  const ref = typeof extra.reference_price_ht === "number" ? extra.reference_price_ht : NaN;
+  const label = typeof extra.reference_source === "string" ? extra.reference_source.trim() : "";
+  if (Number.isFinite(ref) && ref > 0 && label) return { referenceUnitHt: round2(ref), referenceSource: label };
+  if (offer.price_kind === "public_ttc" && sourceHt > 0 && offer.supplier_key === "centralepneus")
+    return { referenceUnitHt: sourceHt, referenceSource: "prix public CentralePneus" };
+  return { referenceUnitHt: null, referenceSource: null };
+}
+
 function priceOffer(
   offer: TireOffer,
   quantity: number,
@@ -710,6 +731,7 @@ function priceOffer(
     speedIndex: offer.speed_index,
     unitSourceHt: sourceHt,
     unitPublicTtc: offer.price_kind === "public_ttc" ? Number(offer.purchase_price_ht) : null,
+    ...referenceOf(offer, sourceHt),
     marginHt,
     unitSellHt: sellHt,
     tiresHt,
