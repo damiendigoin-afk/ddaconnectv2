@@ -18,6 +18,7 @@ import { QuotePreloadSession, QuoteSelectionWriter, quoteModeSnapshot, type Quot
 import { AppShell } from "@/components/AppShell";
 import { MarginLever } from "@/components/MarginLever";
 import { TireQuoteSheet } from "@/components/TireQuoteSheet";
+import { TireQuoteSupplierStatus } from "@/components/TireQuoteSupplierStatus";
 import { nextTopPriceAlternative, prevTopPriceAlternative, topPriceBrandAlternatives, topPriceSlotWith } from "@/lib/tires";
 import { adjustOffersMargin } from "@/lib/tires";
 import { useAuth } from "@/lib/auth";
@@ -522,24 +523,20 @@ function TireQuotePage() {
                 <DropdownMenuContent align="end">
                   <DropdownMenuRadioGroup value={session.selected} onValueChange={v => chooseSupplier(parseQuoteSupplierMode(v))}>
                     {session.sources.map(source => <DropdownMenuRadioItem key={source.mode} value={source.mode}>
-                      <span>{supplierLabel(source.mode)}</span><span className="ml-auto text-xs text-muted-foreground">{source.status === "pending" ? "En cours" : source.status === "ready" ? "Prêt" : "Indisponible"}</span>
+                      <span>{supplierLabel(source.mode)}</span><span className="ml-auto text-xs text-muted-foreground">{session.viewOf(source.mode)?.short}</span>
                     </DropdownMenuRadioItem>)}
-                    <DropdownMenuRadioItem value="top_price"><span>Top Prix</span><span className="ml-auto text-xs text-muted-foreground">{session.settled ? "Prêt" : "En cours"}</span></DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="top_price"><span>Top Prix</span><span className="ml-auto text-xs text-muted-foreground">{session.selected === "top_price" ? session.selectedView.short : session.settled ? "Prêt" : "En cours"}</span></DropdownMenuRadioItem>
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
-            <p className="text-xs text-muted-foreground" role="status">
-              {session.selected === "top_price" && !session.settled ? `Comparaison provisoire · ${session.completed}/${session.sources.length} sources consultées` : !result ? "Consultation en cours…" : null}
-              {session.selected === "top_price" && session.settled ? `Comparaison terminée · ${session.completed}/${session.sources.length} sources consultées` : null}
-            </p>
-            {session.sources.filter(s => s.status === "unavailable").map(source => <p key={source.mode} className="text-xs text-destructive">{supplierLabel(source.mode)} indisponible : {source.reply?.warning || "consultation impossible"}</p>)}
+            <TireQuoteSupplierStatus session={session} label={supplierLabel} />
           </div>
         ) : null}
 
         {result ? (
           <div className={!session?.canSave ? "space-y-4 print:hidden" : "space-y-4"}>
-            {result.warning ? <p className="text-xs text-muted-foreground print:hidden">{result.warning}</p> : null}
+            {result.warning && session?.selectedView.kind === "ready" ? <p className="text-xs text-muted-foreground print:hidden">{result.warning}</p> : null}
             <MarginLever value={adjust} onChange={changeMargin} />
 
             <TireQuoteSheet

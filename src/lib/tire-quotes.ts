@@ -15,7 +15,7 @@ import { fetchDistricashQuoteRows } from "./districash-quote.functions";
 import { fetchFaurieTyreRows } from "./faurie.functions";
 import { FAURIE_SITE_CODE } from "./faurie";
 import { faurieTyreOffers, type FaurieTyreRes } from "./faurie-tyres";
-import type { QuoteSnapshot, SourceReply } from "./tire-quote-preload";
+import { dedupeMessages, type QuoteSnapshot, type SourceReply } from "./tire-quote-preload";
 import {
   buildSevenOffers,
   quoteSupplierKey,
@@ -300,7 +300,7 @@ export async function collectPreloadedQuoteSource(supplier: DirectQuoteSupplierM
   for (const offer of replies.flatMap(r => r.offers)) {
     if (!unique.has(String(offer.id))) unique.set(String(offer.id), offer);
   }
-  return { ok: replies.some(r => r.ok), offers: [...unique.values()], warning: replies.map(r => r.warning).filter(Boolean).join(" ") };
+  return { ok: replies.some(r => r.ok), offers: [...unique.values()], warning: dedupeMessages(replies.map(r => r.warning)).join(" ") };
 }
 
 /**

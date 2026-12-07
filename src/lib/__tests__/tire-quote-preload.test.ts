@@ -3,7 +3,7 @@ vi.mock("@/integrations/supabase/client", () => ({ supabase: {} }));
 vi.mock("@/lib/tire-provider.functions", () => ({ fetchPublicTireOffers: vi.fn(), fetchPublicTireOffersAllBrands: vi.fn() }));
 vi.mock("@/lib/districash-quote.functions", () => ({ fetchDistricashQuoteRows: vi.fn() }));
 vi.mock("@/lib/faurie.functions", () => ({ fetchFaurieTyreRows: vi.fn() }));
-import { QuotePreloadSession, QuoteSelectionWriter, quoteModeSnapshot, archivedQuoteMode, eligibleQuoteSources, type QuoteSnapshot, type SourceReply } from "../tire-quote-preload";
+import { QuotePreloadSession, QuoteSelectionWriter, dedupeMessages, quoteModeSnapshot, archivedQuoteMode, eligibleQuoteSources, type QuoteSnapshot, type SourceReply } from "../tire-quote-preload";
 import { buildTopPriceFromOffers } from "../tire-top-price-core";
 import { collectPreloadedQuoteSource } from "../tire-quotes";
 import { fetchPublicTireOffers, fetchPublicTireOffersAllBrands } from "../tire-provider.functions";
@@ -87,6 +87,66 @@ describe("Internal quote preload", () => {
     const count = changed.mock.calls.length;
     slow.resolve(reply(tire("late", 10))); await tick();
     expect(changed).toHaveBeenCalledTimes(count); session.cancel();
+  });
+  it("capture case: selected Districash stays pending while CentralePneus fails; the failure is shown once and apart", async () => {
+    const slow = deferred<SourceReply>();
+    vi.mocked(fetchPublicTireOffersAllBrands).mockResolvedValue({ ok: false, error: "Tarif actuellement indisponible pour cette dimension.", items: [] } as never);
+    vi.mocked(fetchPublicTireOffers).mockResolvedValue({ ok: false, error: "Tarif actuellement indisponible pour cette dimension.", items: [] } as never);
+    const fetch = vi.fn((mode: string, snap: QuoteSnapshot) => mode === "districash" ? slow.promise
+      : mode === "centralepneus" ? collectPreloadedQuoteSource("centralepneus", snap) : Promise.resolve(reply()));
+    const session = new QuotePreloadSession({ ...args, size: "255/45R17", siteCode: "lalinde" }, "districash", fetch, vi.fn());
+    session.start(); await tick(); await tick();
+    expect(session.selectedView.kind).toBe("pending");
+    expect(session.result).toBeNull();
+    const others = session.otherIssues;
+    expect(others.map(o => o.mode)).toEqual(["centralepneus"]);
+    expect(others[0]?.message).toBe("Tarif actuellement indisponible pour cette dimension.");
+    // Districash then answers with its own offer: only that offer is attributed to it.
+    slow.resolve(reply(tire("d1", 70, { size: "255/45R17", supplier_key: "districash" }))); await tick();
+    expect(session.selectedView.kind).toBe("ready");
+    expect(session.result?.pool?.map(o => o.id)).toEqual(["d1"]);
+    session.select("top_price");
+    expect(session.result?.warning.match(/indisponible pour cette dimension/g)).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    session.cancel();
+  });
+  it("keeps distinct errors and merges only identical ones", async () => {
+    vi.mocked(fetchPublicTireOffersAllBrands).mockResolvedValueOnce({ ok: false, error: "Tarif actuellement indisponible.", items: [] } as never)
+      .mockResolvedValueOnce({ ok: false, error: "Tarif actuellement indisponible pour cette dimension.", items: [] } as never);
+    vi.mocked(fetchPublicTireOffers).mockResolvedValue({ ok: false, error: "tarif actuellement  indisponible pour cette dimension.", items: [] } as never);
+    const r = await collectPreloadedQuoteSource("centralepneus", args);
+    expect(r.ok).toBe(false);
+    expect(r.warning).toBe("Tarif actuellement indisponible. Tarif actuellement indisponible pour cette dimension.");
+    expect(dedupeMessages(["a", " A ", "", null, "b"])).toEqual(["a", "b"]);
+  });
+  it("selected supplier: explicit empty, failed and timeout states, never another supplier's offers", async () => {
+    vi.useFakeTimers(); const never = deferred<SourceReply>();
+    const fetch = vi.fn((mode: string) => mode === "districash" ? never.promise
+      : mode === "faurie" ? Promise.reject(new Error("Accès refusé"))
+      : mode === "centralepneus" ? Promise.resolve({ ok: true, offers: [], warning: "" })
+      : Promise.resolve(reply(tire("local", 60))));
+    const session = new QuotePreloadSession(args, "districash", fetch, vi.fn(), 100);
+    session.start(); await tick();
+    expect(session.selectedView.kind).toBe("pending");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(session.selectedView).toMatchObject({ kind: "timeout", short: "Délai dépassé" });
+    expect(session.result?.grid.some(o => o.available)).toBe(false);
+    expect(session.result?.pool).toEqual([]);
+    expect(session.canSave).toBe(false);
+    never.resolve(reply(tire("late", 10))); await tick();
+    expect(session.selectedView.kind).toBe("timeout");
+    expect(session.result?.pool).toEqual([]);
+    session.select("faurie");
+    expect(session.selectedView).toMatchObject({ kind: "failed", message: "Accès refusé" });
+    expect(session.otherIssues.map(o => [o.mode, o.kind])).toEqual([["districash", "timeout"]]);
+    session.select("centralepneus");
+    expect(session.selectedView.kind).toBe("empty");
+    session.select("catalogue_local");
+    expect(session.selectedView.kind).toBe("ready");
+    session.select("top_price");
+    expect(session.selectedView.kind).toBe("ready");
+    expect(fetch).toHaveBeenCalledTimes(4);
+    session.cancel();
   });
   it("ignores old answers when site or criteria change", async () => {
     const slow = deferred<SourceReply>(); const changed = vi.fn();

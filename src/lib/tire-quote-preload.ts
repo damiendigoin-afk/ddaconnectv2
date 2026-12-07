@@ -9,7 +9,37 @@ export type QuoteSnapshot = {
   quantity: number; engine: TireEngineData; siteId: string | null; siteCode: string | null;
 };
 export type SourceReply = { offers: TireOffer[]; warning: string; ok: boolean };
-export type SourceState = { mode: DirectQuoteSupplierMode; status: "pending" | "ready" | "unavailable"; reply: SourceReply | null };
+export type SourceState = { mode: DirectQuoteSupplierMode; status: "pending" | "ready" | "unavailable"; reply: SourceReply | null;
+  /** Set only when the bounded wait expired: distinguishes "no answer" from an answered failure. */
+  timedOut?: boolean };
+/** Identical messages are shown once; distinct errors are all kept, in first-seen order. */
+export function dedupeMessages(messages: readonly (string | null | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of messages) {
+    const text = raw?.trim();
+    if (!text) continue;
+    const key = text.toLowerCase().replace(/\s+/g, " ");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(text);
+  }
+  return out;
+}
+export type SourceViewKind = "pending" | "ready" | "empty" | "failed" | "timeout";
+export type SourceView = { mode: QuoteSupplierMode; kind: SourceViewKind; short: string; message: string };
+const SHORT: Record<SourceViewKind, string> = { pending: "En cours", ready: "Prêt", empty: "Aucune offre", failed: "Indisponible", timeout: "Délai dépassé" };
+const view = (mode: QuoteSupplierMode, kind: SourceViewKind, message = ""): SourceView => ({ mode, kind, short: SHORT[kind], message });
+/** State of ONE consultation, derived only from its own reply: never from another supplier's. */
+export function sourceView(state: SourceState, result: ManualQuoteResult | null): SourceView {
+  if (state.status === "pending") return view(state.mode, "pending");
+  if (state.timedOut) return view(state.mode, "timeout", "aucune réponse dans le délai imparti.");
+  if (state.status === "unavailable") return view(state.mode, "failed", state.reply?.warning || "consultation impossible.");
+  const offered = result ? [result.requested, ...result.grid].some(o => o?.available) : (state.reply?.offers.length ?? 0) > 0;
+  return offered ? view(state.mode, "ready", state.reply?.warning ?? "")
+    : view(state.mode, "empty", state.reply?.warning || "aucune offre conforme pour cette dimension et ces indices.");
+}
+
 /** Optional JSON metadata: old quotes remain readable; no schema migration or client-document change. */
 export function quoteModeSnapshot(offers: SevenOffer[], mode: QuoteSupplierMode): SevenOffer[] {
   return offers.map(offer => ({ ...offer, quoteSupplierMode: mode }));
@@ -34,6 +64,7 @@ export function directQuoteFromOffers(args: QuoteSnapshot, pool: TireOffer[], wa
     grid, warning, pool, required };
 }
 
+class PreloadTimeout extends Error { constructor() { super("Délai de consultation dépassé"); } }
 /** One in-memory session per user submission; never used by the public quote or vehicle tour. */
 export class QuotePreloadSession {
   readonly sources: SourceState[];
@@ -52,6 +83,23 @@ export class QuotePreloadSession {
   get completed() { return this.sources.filter(s => s.status !== "pending").length; }
   get canSave() { return this.selected === "top_price" ? this.settled : this.sources.some(s => s.mode === this.selected && s.status === "ready"); }
   get result(): ManualQuoteResult | null { return this.cache.get(this.selected) ?? null; }
+  viewOf(mode: DirectQuoteSupplierMode): SourceView | null {
+    const state = this.sources.find(s => s.mode === mode);
+    return state ? sourceView(state, this.cache.get(mode) ?? null) : null;
+  }
+  /** Explicit state of the selected consultation (Top Prix: pending until every source answered). */
+  get selectedView(): SourceView {
+    if (this.selected !== "top_price") return this.viewOf(this.selected) ?? view(this.selected, "failed", "fournisseur indisponible pour ce site.");
+    if (!this.settled) return view("top_price", "pending");
+    const top = this.cache.get("top_price");
+    if (this.sources.every(s => s.status === "unavailable")) return view("top_price", "failed", "aucune source n’a répondu.");
+    return top && [top.requested, ...top.grid].some(o => o?.available) ? view("top_price", "ready") : view("top_price", "empty", "aucune offre conforme pour cette dimension et ces indices.");
+  }
+  /** Finished consultations other than the selected one that did not answer normally. */
+  get otherIssues(): SourceView[] {
+    return this.sources.filter(s => s.mode !== this.selected && s.status === "unavailable")
+      .map(s => sourceView(s, null));
+  }
   cancel() { this.alive = false; }
   select(mode: QuoteSupplierMode) {
     if (mode !== "top_price" && !this.sources.some(s => s.mode === mode)) return;
@@ -70,7 +118,7 @@ export class QuotePreloadSession {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const reply = await Promise.race([this.fetchSource(state.mode, this.snapshot), new Promise<SourceReply>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Délai de consultation dépassé")), this.timeoutMs);
+        timer = setTimeout(() => reject(new PreloadTimeout()), this.timeoutMs);
       })]);
       if (!this.alive) return;
       state.reply = reply;
@@ -78,6 +126,7 @@ export class QuotePreloadSession {
     } catch (e) {
       if (!this.alive) return;
       state.status = "unavailable";
+      state.timedOut = e instanceof PreloadTimeout;
       state.reply = { ok: false, offers: [], warning: e instanceof Error ? e.message : "Consultation impossible" };
     } finally { if (timer) clearTimeout(timer); }
     if (!this.alive) return;
@@ -85,7 +134,7 @@ export class QuotePreloadSession {
     const pool = state.mode === "centralepneus" ? [...(state.reply?.offers ?? []), ...this.snapshot.engine.catalog] : state.reply?.offers ?? [];
     this.cache.set(state.mode, directQuoteFromOffers(this.snapshot, pool, state.reply?.warning ?? ""));
     const replies = this.sources.flatMap(s => s.reply?.offers ?? []);
-    const warnings = this.sources.filter(s => s.reply?.warning).map(s => `${s.mode} : ${s.reply?.warning}`);
+    const warnings = dedupeMessages(this.sources.filter(s => s.reply?.warning).map(s => `${s.mode} : ${s.reply?.warning}`));
     const top = buildTopPriceFromOffers(this.snapshot, replies);
     const unclassified = unclassifiedBrands(top.pool.map(o => ({ brand: o.brand, tier: o.tier })), configuredTierMap(this.snapshot.engine.brands));
     const divergent = divergentSourceBrands(this.snapshot.engine.brands, top.pool);
