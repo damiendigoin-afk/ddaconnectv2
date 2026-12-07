@@ -4,7 +4,7 @@ import { cleanup } from "@testing-library/react";
 afterEach(cleanup);
 import { render, screen } from "@testing-library/react";
 import type { SevenOffer } from "@/lib/tires";
-import { clientVisibleOffers, hiddenEntrySlots } from "@/lib/tire-quote-entry-visibility";
+import { clientOrderedOffers, clientVisibleOffers, hiddenEntrySlots } from "@/lib/tire-quote-entry-visibility";
 import { TireQuoteSheet } from "@/components/TireQuoteSheet";
 import { TireQuoteDocument } from "@/components/TireQuoteDocument";
 
@@ -60,5 +60,22 @@ describe("visibilité client de l'entrée de gamme", () => {
     const offers = [off("entree", "ete", 85), off("milieu", "ete", 80)];
     render(<TireQuoteSheet header={header} offers={offers} internal rotate={() => ({ disabled: false, reason: "", onClick: () => {}, onPrev: () => {} })} />);
     expect(screen.getByTestId("entry-hidden-row").className).toContain("print:hidden");
+  });
+});
+
+describe("ordre client des gammes", () => {
+  it("par saison : Haut, Milieu, Entrée ; marque demandée en tête ; offres d'origine intactes", () => {
+    const ident = off("haut", "ete", 150, { slot: "identique", kind: "identique", tier: null, season: null });
+    const offers = [ident, off("entree", "ete", 70), off("entree", "quatre_saisons", 80), off("milieu", "ete", 90),
+      off("milieu", "quatre_saisons", 95), off("haut", "ete", 120), off("haut", "quatre_saisons", 130)];
+    const before = offers.map((o) => o.slot);
+    expect(clientOrderedOffers(offers).map((o) => o.slot)).toEqual([
+      "identique", "haut_ete", "milieu_ete", "entree_ete", "haut_quatre_saisons", "milieu_quatre_saisons", "entree_quatre_saisons"]);
+    expect(offers.map((o) => o.slot)).toEqual(before);
+  });
+
+  it("entrée masquée : ordre Haut puis Milieu conservé", () => {
+    const offers = [off("entree", "ete", null), off("milieu", "ete", 90), off("haut", "ete", 120)];
+    expect(clientOrderedOffers(offers).map((o) => o.slot)).toEqual(["haut_ete", "milieu_ete"]);
   });
 });

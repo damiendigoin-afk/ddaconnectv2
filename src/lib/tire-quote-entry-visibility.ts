@@ -55,3 +55,24 @@ export function clientVisibleOffers(offers: SevenOffer[]): SevenOffer[] {
   const hidden = hiddenEntrySlots(offers);
   return offers.filter((o) => !hidden.has(o.slot));
 }
+
+const TIER_RANK: Record<string, number> = { haut: 0, milieu: 1, entree: 2 };
+const SEASON_RANK: Record<string, number> = { ete: 0, quatre_saisons: 1, hiver: 2 };
+
+/**
+ * Ordre des documents client : par saison, Haut → Milieu → Entrée de gamme.
+ * Présentation seulement (copie triée) ; les offres hors gamme gardent leur place en tête.
+ */
+export function clientOrderedOffers(offers: SevenOffer[]): SevenOffer[] {
+  const visible = clientVisibleOffers(offers);
+  const tierOf = (o: SevenOffer) => o.tier ?? o.slot.split("_")[0] ?? "";
+  const gamme = visible
+    .filter((o) => o.kind === "gamme")
+    .map((o, i) => ({ o, i }))
+    .sort((a, b) =>
+      (SEASON_RANK[seasonOf(a.o) ?? ""] ?? 9) - (SEASON_RANK[seasonOf(b.o) ?? ""] ?? 9) ||
+      (TIER_RANK[tierOf(a.o)] ?? 9) - (TIER_RANK[tierOf(b.o)] ?? 9) ||
+      a.i - b.i)
+    .map((x) => x.o);
+  return [...visible.filter((o) => o.kind !== "gamme"), ...gamme];
+}

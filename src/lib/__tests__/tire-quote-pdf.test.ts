@@ -145,6 +145,19 @@ describe("maquette PDF devis pneus", () => {
     expect(text).toContain("360,77");
   });
 
+  it("ordre client : Haut, Milieu puis Entrée de gamme, sans remise inventée", async () => {
+    mockLogoFetch();
+    const text = await pdfText(await (await buildTireQuotePdf(header, six)).arrayBuffer());
+    const haut = text.indexOf("HAUT DE GAMME");
+    const milieu = text.indexOf("MILIEU DE GAMME");
+    const entree = text.indexOf("ENTR");
+    expect(haut).toBeGreaterThanOrEqual(0);
+    expect(haut).toBeLessThan(milieu);
+    expect(milieu).toBeLessThan(entree);
+    // Aucune remise client ni prix public de référence dans le devis : rien n'est imprimé.
+    expect(text.toLowerCase()).not.toContain("remise");
+  });
+
   it("affiche Indisponible pour une offre milieu/haut absente", async () => {
     mockLogoFetch();
     const withMissingHigh = six.map((o) => (o.slot === "haut_quatre_saisons" ? { ...o, available: false, unavailableReason: "Offre indisponible" } : o));

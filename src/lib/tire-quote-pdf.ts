@@ -6,7 +6,7 @@
  *
  * Maquette : esprit Renault (noir franc, jaune Renault, blanc), en-tête sombre
  * pleine largeur avec le logo du projet, puis trois bandes de gamme
- * (entrée / milieu / haut) portant chacune deux cartes ÉTÉ et 4 SAISONS.
+ * (haut / milieu / entrée) portant chacune deux cartes ÉTÉ et 4 SAISONS.
  */
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { faurieOfferRef, isFaurieOffer } from "@/lib/faurie-portal-link";
@@ -178,9 +178,10 @@ function drawSnowflake(page: PDFPage, cx: number, cy: number, r: number, color: 
 }
 
 const TIERS: { key: string; label: string; band: Rgb }[] = [
-  { key: "entree", label: "ENTRÉE DE GAMME", band: rgb(0.42, 0.42, 0.42) },
-  { key: "milieu", label: "MILIEU DE GAMME", band: rgb(0.26, 0.26, 0.26) },
+  // Ordre client : du haut de gamme vers l'entrée de gamme.
   { key: "haut", label: "HAUT DE GAMME", band: BLACK },
+  { key: "milieu", label: "MILIEU DE GAMME", band: rgb(0.26, 0.26, 0.26) },
+  { key: "entree", label: "ENTRÉE DE GAMME", band: rgb(0.42, 0.42, 0.42) },
 ];
 
 function offerFor(offers: SevenOffer[], tier: string, season: string): SevenOffer | null {
