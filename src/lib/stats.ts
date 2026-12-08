@@ -201,6 +201,65 @@ export function filterByTrade<T extends { winmotor_name: string }>(
   return entries.filter((e) => tradeOf(e.winmotor_name, index) === wanted);
 }
 
+/** Repère visuel fixe par métier, partagé par Productivité et Utilisateurs. */
+export const TRADE_MARK: Record<Trade | "non_affecte", string> = {
+  mecanique: "bg-gray-500",
+  carrosserie: "bg-red-600",
+  non_affecte: "border border-dashed border-muted-foreground bg-transparent",
+};
+
+export type UserTradeState = {
+  /** Nom productif saisi, nettoyé ; vide = aucun rattachement possible. */
+  alias: string;
+  blocked: null | "no_alias" | "other_user";
+  /** Métier enregistré pour ce nom productif. */
+  current: Trade | null;
+  /** Métier affiché tant que le manager n'a rien choisi. */
+  proposed: Trade | null;
+  /** Le métier proposé vient de l'ancien nom productif du même utilisateur. */
+  carried: boolean;
+};
+
+/**
+ * Métier d'un utilisateur d'après SON rattachement WinMotor (jamais ses droits ni son nom de fiche).
+ * Un nom productif rattaché à un autre utilisateur n'est jamais modifiable d'ici.
+ */
+export function userTradeState(
+  operators: Pick<Operator, "alias" | "normalized" | "trade" | "user_id">[],
+  userId: string,
+  typedAlias: string,
+): UserTradeState {
+  const alias = typedAlias.trim().toUpperCase();
+  const key = normPerson(alias);
+  if (!key) return { alias: "", blocked: "no_alias", current: null, proposed: null, carried: false };
+  const keyOf = (o: Pick<Operator, "alias" | "normalized">) => o.normalized || normPerson(o.alias);
+  const rows = operators.filter((o) => keyOf(o) === key);
+  if (rows.some((o) => o.user_id && o.user_id !== userId)) {
+    return { alias, blocked: "other_user", current: null, proposed: null, carried: false };
+  }
+  const current = tradeOf(alias, tradeIndex(rows));
+  if (current || rows.some((o) => o.user_id === userId)) {
+    return { alias, blocked: null, current, proposed: current, carried: false };
+  }
+  // Nom productif nouveau ou renommé : reprendre le métier unique déjà affecté à cet utilisateur.
+  const own = new Set(
+    operators.filter((o) => o.user_id === userId).map((o) => asTrade(o.trade)).filter((t): t is Trade => t !== null),
+  );
+  const previous = own.size === 1 ? ([...own][0] ?? null) : null;
+  return { alias, blocked: null, current, proposed: previous, carried: previous !== null };
+}
+
+/** Métier à écrire à l'enregistrement de la fiche, ou null s'il ne faut rien écrire. */
+export function userTradeWrite(
+  state: UserTradeState,
+  choice: { touched: boolean; trade: Trade | null },
+): { trade: Trade | null } | null {
+  if (state.blocked) return null;
+  const wanted = choice.touched ? choice.trade : state.proposed;
+  if (!choice.touched && !state.carried) return null;
+  return wanted === state.current ? null : { trade: wanted };
+}
+
 /** Affecte ou efface (null) le métier d'un productif. Ne touche ni aux imports ni aux valeurs. */
 export async function setOperatorTrade(alias: string, siteId: string | null, trade: Trade | null) {
   const existing = await supabase

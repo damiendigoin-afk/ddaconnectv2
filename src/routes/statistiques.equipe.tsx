@@ -25,6 +25,7 @@ import {
   rangeLabel,
   setOperatorTrade,
   TRADE_LABEL,
+  TRADE_MARK,
   tradeIndex,
   tradeOf,
   type PeriodRange,
@@ -32,12 +33,6 @@ import {
   type TradeFilter,
 } from "@/lib/stats";
 
-/** Repère fixe par métier : lisible en clair comme en sombre, toujours doublé d'un libellé. */
-const TRADE_BAR: Record<Trade | "non_affecte", string> = {
-  mecanique: "bg-gray-500",
-  carrosserie: "bg-red-600",
-  non_affecte: "border border-dashed border-muted-foreground bg-transparent",
-};
 const TRADE_KEYS = ["mecanique", "carrosserie", "non_affecte"] as const;
 const FILTERS: { id: TradeFilter; label: string }[] = [
   { id: "tous", label: "Tous" },
@@ -83,7 +78,10 @@ function TeamStats() {
   const saveTrade = useMutation({
     mutationFn: (v: { name: string; siteId: string | null; trade: Trade | null }) =>
       setOperatorTrade(v.name, v.siteId, v.trade),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["prod-operators"] }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["prod-operators"] });
+      await qc.invalidateQueries({ queryKey: ["winmotor-operators"] });
+    },
   });
 
   const active = (imports.data ?? []).filter((i) => i.status === "active");
@@ -148,7 +146,7 @@ function TeamStats() {
                 filter === f.id ? "border-brand bg-brand text-brand-foreground" : "border-border"
               }`}
             >
-              {f.id !== "tous" ? <span aria-hidden className={`h-3 w-1 rounded-full ${TRADE_BAR[f.id]}`} /> : null}
+              {f.id !== "tous" ? <span aria-hidden className={`h-3 w-1 rounded-full ${TRADE_MARK[f.id]}`} /> : null}
               {f.label}
             </button>
           ))}
@@ -213,7 +211,7 @@ function TeamStats() {
                           <span
                             aria-hidden
                             title={TRADE_LABEL[key]}
-                            className={`w-1 shrink-0 rounded-full ${TRADE_BAR[key]}`}
+                            className={`w-1 shrink-0 rounded-full ${TRADE_MARK[key]}`}
                           />
                           <div className="min-w-0">
                             <span className="font-bold">{r.name}</span>
@@ -270,7 +268,7 @@ function TeamStats() {
             <ul className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-xs text-foreground" aria-label="Légende des métiers">
               {TRADE_KEYS.map((k) => (
                 <li key={k} className="flex items-center gap-1.5">
-                  <span aria-hidden className={`h-3 w-1 rounded-full ${TRADE_BAR[k]}`} />
+                  <span aria-hidden className={`h-3 w-1 rounded-full ${TRADE_MARK[k]}`} />
                   {TRADE_LABEL[k]}
                 </li>
               ))}

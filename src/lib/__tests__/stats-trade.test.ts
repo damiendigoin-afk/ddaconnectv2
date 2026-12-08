@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aggregate, asTradeFilter, filterByTrade, groupByOperator, tradeIndex, tradeOf, type ProdEntry } from "../stats";
+import { aggregate, asTradeFilter, filterByTrade, groupByOperator, tradeIndex, tradeOf, userTradeState, userTradeWrite, type ProdEntry } from "../stats";
 
 const entry = (name: string, p: number, s: number, b: number, month = "2026-11-01"): ProdEntry => ({
   id: `${name}-${month}`,
@@ -71,5 +71,54 @@ describe("productivité par métier", () => {
     expect(asTradeFilter("xyz")).toBe("tous");
     expect(asTradeFilter(undefined)).toBe("tous");
     expect(asTradeFilter("carrosserie")).toBe("carrosserie");
+  });
+});
+
+describe("métier depuis la fiche utilisateur", () => {
+  const ops = [
+    { alias: "DUPONT JEAN", normalized: "DUPONT JEAN", trade: "mecanique", user_id: "u1" },
+    { alias: "MARTIN PAUL", normalized: "MARTIN PAUL", trade: "carrosserie", user_id: "u2" },
+    { alias: "LIBRE LEA", normalized: "LEA LIBRE", trade: "carrosserie", user_id: null },
+    { alias: "VIDE LUC", normalized: "LUC VIDE", trade: null, user_id: "u3" },
+  ];
+  const untouched = { touched: false, trade: null };
+
+  it("préremplit depuis le rattachement et n'écrit rien sur une simple modification de fiche", () => {
+    const st = userTradeState(ops, "u1", "Dupont Jean");
+    expect(st.proposed).toBe("mecanique");
+    expect(userTradeWrite(st, untouched)).toBeNull();
+    // chargement tardif des rattachements : rien à écrire non plus
+    expect(userTradeWrite(userTradeState([], "u1", "DUPONT JEAN"), untouched)).toBeNull();
+  });
+
+  it("écrit seulement un choix explicite différent, y compris le retour à non affecté", () => {
+    const st = userTradeState(ops, "u1", "DUPONT JEAN");
+    expect(userTradeWrite(st, { touched: true, trade: "mecanique" })).toBeNull();
+    expect(userTradeWrite(st, { touched: true, trade: "carrosserie" })).toEqual({ trade: "carrosserie" });
+    expect(userTradeWrite(st, { touched: true, trade: null })).toEqual({ trade: null });
+  });
+
+  it("sans nom productif : aucune écriture, aucun alias inventé", () => {
+    const st = userTradeState(ops, "u9", "  ");
+    expect(st.blocked).toBe("no_alias");
+    expect(userTradeWrite(st, { touched: true, trade: "mecanique" })).toBeNull();
+  });
+
+  it("homonyme rattaché à un autre utilisateur : jamais modifié", () => {
+    const st = userTradeState(ops, "u1", "Paul Martin");
+    expect(st.blocked).toBe("other_user");
+    expect(userTradeWrite(st, { touched: true, trade: "mecanique" })).toBeNull();
+  });
+
+  it("nom renommé ou nouveau : reprend le métier de l'utilisateur sans écraser un métier existant", () => {
+    const renamed = userTradeState(ops, "u1", "DUPONT J");
+    expect(renamed).toMatchObject({ current: null, proposed: "mecanique", carried: true });
+    expect(userTradeWrite(renamed, untouched)).toEqual({ trade: "mecanique" });
+    // fiche Winmotor existante déjà affectée : son métier est conservé
+    const existing = userTradeState(ops, "u1", "LIBRE LEA");
+    expect(existing).toMatchObject({ current: "carrosserie", proposed: "carrosserie", carried: false });
+    expect(userTradeWrite(existing, untouched)).toBeNull();
+    // utilisateur sans métier : rien n'est inventé
+    expect(userTradeWrite(userTradeState(ops, "u3", "NOUVEAU NOM"), untouched)).toBeNull();
   });
 });

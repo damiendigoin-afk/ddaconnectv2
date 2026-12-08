@@ -25,7 +25,18 @@ import {
   setUserSite,
   USER_FUNCTIONS,
 } from "@/lib/user-functions";
-import { fetchOperators, linkOperator, normPerson } from "@/lib/stats";
+import {
+  asTrade,
+  fetchOperators,
+  linkOperator,
+  normPerson,
+  setOperatorTrade,
+  TRADE_MARK,
+  userTradeState,
+  userTradeWrite,
+  type Operator,
+  type Trade,
+} from "@/lib/stats";
 import { toastError } from "@/lib/errors";
 
 export const Route = createFileRoute("/utilisateurs")({
@@ -95,10 +106,16 @@ function UsersPage() {
       alias: string;
       siteId: string | null;
       defaultSite: string;
+      trade: { trade: Trade | null } | null;
     }) => {
       await setUserNames(a.id, a.firstName, a.lastName);
       if (a.defaultSite) await setUserDefaultSite(a.id, a.defaultSite);
-      if (a.alias.trim()) await linkOperator(a.alias.trim().toUpperCase(), a.siteId, a.id);
+      if (a.alias.trim()) {
+        const alias = a.alias.trim().toUpperCase();
+        await linkOperator(alias, a.siteId, a.id);
+        // Métier : écrit seulement s'il a été choisi (ou repris sur un nom renommé), jamais sans nom productif.
+        if (a.trade) await setOperatorTrade(alias, a.siteId, a.trade.trade);
+      }
     },
     onSuccess: async () => {
       toast.success("Fiche utilisateur enregistrée");
@@ -204,6 +221,7 @@ function UsersPage() {
                     <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 font-bold uppercase">
                       <ShieldCheck className="h-3 w-3" /> {u.role ? ROLE_LABELS[u.role] : "—"}
                     </span>
+                    <TradeBadge operators={operators.data ?? []} user={u} />
                     <span className="text-muted-foreground">
                       {new Date(u.created_at).toLocaleDateString("fr-FR")}
                     </span>
@@ -233,13 +251,9 @@ function UsersPage() {
               {openId === u.id ? (
                 <UserEditor
                   user={u}
-                  alias={
-                    (operators.data ?? []).find((o) => o.user_id === u.id)?.alias ??
-                    ((operators.data ?? []).find(
-                      (o) => o.normalized === normPerson([u.first_name, u.last_name].filter(Boolean).join(" ")),
-                    )?.alias ??
-                      "")
-                  }
+                  alias={aliasOf(operators.data ?? [], u)}
+                  operators={operators.data ?? []}
+                  operatorsReady={operators.isSuccess}
                   modules={access.data?.get(u.id) ?? new Set<string>()}
                   sites={sites.data ?? []}
                   defaultSite={u.site_scope === "groupe" ? "groupe" : (u.site_id ?? "")}
@@ -251,6 +265,7 @@ function UsersPage() {
                       alias: v.alias,
                       siteId: u.site_id,
                       defaultSite: v.defaultSite,
+                      trade: v.trade,
                     })
                   }
                   onToggle={(key, allowed) => perm.mutate({ id: u.id, key, allowed })}
@@ -273,6 +288,36 @@ function UsersPage() {
   );
 }
 
+type NamedUser = { id: string; first_name: string | null; last_name: string | null };
+
+/** Nom productif de CET utilisateur : son rattachement explicite, sinon la fiche WinMotor à son nom. */
+function aliasOf(operators: Operator[], u: NamedUser): string {
+  return (
+    operators.find((o) => o.user_id === u.id)?.alias ??
+    operators.find((o) => o.normalized === normPerson([u.first_name, u.last_name].filter(Boolean).join(" ")))
+      ?.alias ??
+    ""
+  );
+}
+
+const TRADE_CHOICES: { id: Trade | "non_affecte"; label: string }[] = [
+  { id: "non_affecte", label: "Non affecté" },
+  { id: "mecanique", label: "Mécanique" },
+  { id: "carrosserie", label: "Tôlerie / Carrosserie" },
+];
+
+/** Petit repère métier sur la carte, seulement quand un métier est renseigné. */
+function TradeBadge({ operators, user }: { operators: Operator[]; user: NamedUser }) {
+  const trade = userTradeState(operators, user.id, aliasOf(operators, user)).current;
+  if (!trade) return null;
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 font-bold uppercase">
+      <span aria-hidden className={`h-3 w-1 rounded-full ${TRADE_MARK[trade]}`} />
+      {TRADE_CHOICES.find((c) => c.id === trade)?.label}
+    </span>
+  );
+}
+
 function Action({ label, onClick, primary }: { label: string; onClick: () => void; primary?: boolean }) {
   return (
     <button
@@ -289,6 +334,8 @@ function Action({ label, onClick, primary }: { label: string; onClick: () => voi
 function UserEditor({
   user,
   alias,
+  operators,
+  operatorsReady,
   modules,
   sites,
   defaultSite,
@@ -299,12 +346,20 @@ function UserEditor({
   extraSites,
   onToggleSite,
 }: {
-  user: { first_name: string | null; last_name: string | null; email?: string | null };
+  user: NamedUser & { email?: string | null };
   alias: string;
+  operators: Operator[];
+  operatorsReady: boolean;
   modules: Set<string>;
   sites: { id: string; code: string | null; name: string }[];
   defaultSite: string;
-  onSave: (v: { firstName: string; lastName: string; alias: string; defaultSite: string }) => void;
+  onSave: (v: {
+    firstName: string;
+    lastName: string;
+    alias: string;
+    defaultSite: string;
+    trade: { trade: Trade | null } | null;
+  }) => void;
   onToggle: (key: string, allowed: boolean) => void;
   functions: Set<string>;
   onToggleFunction: (key: string, on: boolean) => void;
@@ -314,6 +369,19 @@ function UserEditor({
   const [firstName, setFirstName] = useState(user.first_name ?? "");
   const [lastName, setLastName] = useState(user.last_name ?? "");
   const [wmAlias, setWmAlias] = useState(alias);
+  // Le nom productif peut arriver après l'ouverture de la fiche : on le reprend tant qu'il n'a pas été saisi.
+  const [aliasTouched, setAliasTouched] = useState(false);
+  useEffect(() => {
+    if (!aliasTouched) setWmAlias(alias);
+  }, [alias, aliasTouched]);
+  // Métier : affiché d'après le rattachement Winmotor ; n'est écrit que si le manager le choisit ici.
+  const [tradeChoice, setTradeChoice] = useState<{ touched: boolean; trade: Trade | null }>({
+    touched: false,
+    trade: null,
+  });
+  const tradeState = userTradeState(operators, user.id, wmAlias);
+  const shownTrade = tradeChoice.touched ? tradeChoice.trade : tradeState.proposed;
+  const tradeLocked = !operatorsReady || tradeState.blocked !== null;
   // Préremplissage depuis l'e-mail, jamais bloquant : le choix reste modifiable.
   const guessed = guessSiteCode(user.email ?? null);
   const guessedId = guessed ? (sites.find((s) => s.code === guessed)?.id ?? "") : "";
@@ -328,13 +396,54 @@ function UserEditor({
       <Input
         label="Nom Winmotor (productif)"
         value={wmAlias}
-        onChange={setWmAlias}
+        onChange={(v) => {
+          setAliasTouched(true);
+          setWmAlias(v);
+        }}
         placeholder="ex. CORDONNIER JULIEN"
       />
       <p className="text-[11px] text-muted-foreground">
         Ce nom sert au rapprochement automatique des statistiques Winmotor : il est mémorisé et appliqué aux imports
         passés et futurs.
       </p>
+
+      <div>
+        <span className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+          Métier / Affectation atelier
+        </span>
+        <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Métier / Affectation atelier">
+          {TRADE_CHOICES.map((c) => {
+            const on = (shownTrade ?? "non_affecte") === c.id;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                disabled={tradeLocked && c.id !== "non_affecte"}
+                onClick={() => setTradeChoice({ touched: true, trade: asTrade(c.id) })}
+                className={`inline-flex items-center gap-1.5 rounded-lg border-2 px-2.5 py-1.5 text-xs font-bold disabled:opacity-50 ${
+                  on ? "border-foreground bg-card" : "border-border bg-card text-muted-foreground"
+                }`}
+              >
+                <span aria-hidden className={`h-3 w-1 rounded-full ${TRADE_MARK[c.id]}`} />
+                {c.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          {!operatorsReady
+            ? "Chargement du rattachement Winmotor…"
+            : tradeState.blocked === "no_alias"
+              ? "Un nom productif Winmotor est nécessaire pour affecter un métier atelier."
+              : tradeState.blocked === "other_user"
+                ? "Ce nom productif est déjà rattaché à un autre utilisateur : son métier n'est pas modifié depuis cette fiche."
+                : tradeState.carried && !tradeChoice.touched
+                  ? "Métier repris de l'ancien nom productif de cet utilisateur ; il sera appliqué à l'enregistrement."
+                  : "Même affectation que dans Productivité ; modifiée uniquement si vous la changez ici."}
+        </p>
+      </div>
 
       <label className="block">
         <span className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
@@ -417,7 +526,13 @@ function UserEditor({
 
 
       <button
-        onClick={() => onSave({ firstName, lastName, alias: wmAlias, defaultSite: site })}
+        onClick={() => onSave({
+            firstName,
+            lastName,
+            alias: wmAlias,
+            defaultSite: site,
+            trade: operatorsReady ? userTradeWrite(tradeState, tradeChoice) : null,
+          })}
         className="w-full rounded-lg bg-brand px-3 py-3 text-xs font-extrabold uppercase text-brand-foreground"
       >
         Enregistrer la fiche
