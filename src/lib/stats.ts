@@ -37,6 +37,7 @@ export type Operator = {
   normalized: string;
   user_id: string | null;
   site_id: string | null;
+  trade?: string | null;
 };
 
 /** Normalisation d'identité : accents, casse, ponctuation, ordre NOM/PRÉNOM indifférent. */
@@ -148,6 +149,73 @@ export async function linkOperator(alias: string, siteId: string | null, userId:
     .update({ user_id: userId })
     .eq("winmotor_name", alias);
   if (e2) throw e2;
+}
+
+/* ------------------------------------------------- métier des productifs */
+
+export type Trade = "mecanique" | "carrosserie";
+export type TradeFilter = "tous" | Trade | "non_affecte";
+
+export const TRADE_LABEL: Record<Trade | "non_affecte", string> = {
+  mecanique: "Mécanique",
+  carrosserie: "Carrosserie",
+  non_affecte: "Non affecté",
+};
+
+export function asTrade(v: unknown): Trade | null {
+  return v === "mecanique" || v === "carrosserie" ? v : null;
+}
+
+export function asTradeFilter(v: unknown): TradeFilter {
+  return v === "mecanique" || v === "carrosserie" || v === "non_affecte" ? v : "tous";
+}
+
+/**
+ * Métier par productif, uniquement d'après l'affectation explicite enregistrée
+ * sur le rattachement WinMotor : jamais déduit du nom. Deux fiches du même nom
+ * avec des métiers contradictoires => non affecté.
+ */
+export function tradeIndex(operators: Pick<Operator, "alias" | "normalized" | "trade">[]): Map<string, Trade | null> {
+  const index = new Map<string, Trade | null>();
+  for (const o of operators) {
+    const key = o.normalized || normPerson(o.alias);
+    const trade = asTrade(o.trade);
+    if (!index.has(key)) index.set(key, trade);
+    else if (trade && index.get(key) !== trade) index.set(key, index.get(key) ? null : trade);
+  }
+  return index;
+}
+
+export function tradeOf(name: string, index: Map<string, Trade | null>): Trade | null {
+  return index.get(normPerson(name)) ?? null;
+}
+
+/** Périmètre filtré par métier ; « tous » renvoie les lignes telles quelles. */
+export function filterByTrade<T extends { winmotor_name: string }>(
+  entries: T[],
+  index: Map<string, Trade | null>,
+  filter: TradeFilter,
+): T[] {
+  if (filter === "tous") return entries;
+  const wanted = filter === "non_affecte" ? null : filter;
+  return entries.filter((e) => tradeOf(e.winmotor_name, index) === wanted);
+}
+
+/** Affecte ou efface (null) le métier d'un productif. Ne touche ni aux imports ni aux valeurs. */
+export async function setOperatorTrade(alias: string, siteId: string | null, trade: Trade | null) {
+  const existing = await supabase
+    .from("winmotor_operators")
+    .select("id")
+    .eq("normalized", normPerson(alias));
+  if (existing.error) throw existing.error;
+  const ids = (existing.data ?? []).map((r) => r.id);
+  if (ids.length) {
+    const { error } = await supabase.from("winmotor_operators").update({ trade }).in("id", ids);
+    if (error) throw error;
+  } else {
+    const { error } = await supabase.from("winmotor_operators").insert({ alias, site_id: siteId, trade });
+    if (error) throw error;
+  }
 }
 
 /* ------------------------------------------------------ import mensuel PDF */

@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { FileText, Upload } from "lucide-react";
 
@@ -10,19 +10,47 @@ import { fetchModuleAccess } from "@/lib/access";
 import { useSite } from "@/lib/site-context";
 import {
   aggregate,
+  asTrade,
+  asTradeFilter,
   defaultRange,
   fetchEntriesInRange,
   fetchImports,
+  fetchOperators,
+  filterByTrade,
   groupByOperator,
   hours,
   openReportFile,
   pct,
   periodLabel,
   rangeLabel,
+  setOperatorTrade,
+  TRADE_LABEL,
+  tradeIndex,
+  tradeOf,
   type PeriodRange,
+  type Trade,
+  type TradeFilter,
 } from "@/lib/stats";
 
+/** Couleur fixe par métier : lisible en clair comme en sombre, toujours doublée d'un libellé. */
+const TRADE_BAR: Record<Trade | "non_affecte", string> = {
+  mecanique: "bg-blue-600",
+  carrosserie: "bg-orange-500",
+  non_affecte: "bg-gray-400",
+};
+const TRADE_KEYS = ["mecanique", "carrosserie", "non_affecte"] as const;
+const FILTERS: { id: TradeFilter; label: string }[] = [
+  { id: "tous", label: "Tous" },
+  { id: "mecanique", label: "Mécanique" },
+  { id: "carrosserie", label: "Carrosserie" },
+  { id: "non_affecte", label: "Non affectés" },
+];
+
 export const Route = createFileRoute("/statistiques/equipe")({
+  validateSearch: (search: Record<string, unknown>): { metier?: TradeFilter } => {
+    const metier = asTradeFilter(search["metier"]);
+    return metier === "tous" ? {} : { metier };
+  },
   head: () => ({
     meta: [
       { title: "Productivité — DDA Connect" },
@@ -46,6 +74,17 @@ function TeamStats() {
   const access = useQuery({ queryKey: ["access", uid], queryFn: () => fetchModuleAccess(uid), enabled: !!uid });
   const imports = useQuery({ queryKey: ["prod-imports"], queryFn: fetchImports });
   const [range, setRange] = useState<PeriodRange>(() => defaultRange());
+  const filter = Route.useSearch().metier ?? "tous";
+  const navigate = Route.useNavigate();
+  const qc = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const operators = useQuery({ queryKey: ["prod-operators"], queryFn: fetchOperators });
+  const trades = useMemo(() => tradeIndex(operators.data ?? []), [operators.data]);
+  const saveTrade = useMutation({
+    mutationFn: (v: { name: string; siteId: string | null; trade: Trade | null }) =>
+      setOperatorTrade(v.name, v.siteId, v.trade),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["prod-operators"] }),
+  });
 
   const active = (imports.data ?? []).filter((i) => i.status === "active");
   const entries = useQuery({
@@ -54,10 +93,12 @@ function TeamStats() {
   });
 
   // Périmètre : un seul site ou Groupe (somme des sites) — réutilise le contexte site global.
-  const scoped = useMemo(
+  const inSite = useMemo(
     () => (entries.data ?? []).filter((e) => isGroup || e.site_id === activeSite),
     [entries.data, isGroup, activeSite],
   );
+  // Filtre métier : « Tous » laisse le périmètre strictement inchangé.
+  const scoped = useMemo(() => filterByTrade(inSite, trades, filter), [inSite, trades, filter]);
 
   const rows = useMemo(() => groupByOperator(scoped), [scoped]);
   const totals = useMemo(() => aggregate(scoped), [scoped]);
@@ -95,6 +136,43 @@ function TeamStats() {
           )}
         </div>
         <PeriodPicker value={range} onChange={setRange} />
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filtrer par métier">
+          {FILTERS.map((f) => (
+            <button
+              key={f.id}
+              aria-pressed={filter === f.id}
+              onClick={() =>
+                void navigate({ to: ".", search: f.id === "tous" ? {} : { metier: f.id }, replace: true })
+              }
+              className={`flex items-center gap-2 rounded-lg border-2 px-3 py-2 text-xs font-extrabold uppercase ${
+                filter === f.id ? "border-brand bg-brand text-brand-foreground" : "border-border"
+              }`}
+            >
+              {f.id !== "tous" ? <span aria-hidden className={`h-3 w-1 rounded-full ${TRADE_BAR[f.id]}`} /> : null}
+              {f.label}
+            </button>
+          ))}
+          {isManager ? (
+            <button
+              aria-pressed={editing}
+              onClick={() => setEditing((v) => !v)}
+              className="ml-auto rounded-lg border-2 border-border px-3 py-2 text-xs font-bold uppercase"
+            >
+              {editing ? "Terminer" : "Affecter les métiers"}
+            </button>
+          ) : null}
+        </div>
+        {saveTrade.isError ? (
+          <p role="alert" className="text-xs font-bold text-destructive">
+            Le métier n'a pas pu être enregistré. Réessayez.
+          </p>
+        ) : null}
+        {inSite.length && !rows.length ? (
+          <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+            Aucun productif {filter === "non_affecte" ? "non affecté" : `en ${TRADE_LABEL[filter as Trade].toLowerCase()}`} sur
+            ce périmètre.
+          </p>
+        ) : null}
         {active.length ? null : (
           <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
             Aucun rapport de productivité importé pour l'instant.
@@ -105,6 +183,7 @@ function TeamStats() {
           <div className="card-surface space-y-2 p-4">
             <div className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
               {rangeLabel(range)}
+              {filter !== "tous" ? ` · ${FILTERS.find((f) => f.id === filter)?.label}` : ""}
             </div>
             <div className="grid grid-cols-3 gap-3">
               <Kpi label="H achetées" value={hours(totals.purchased)} />
@@ -124,15 +203,47 @@ function TeamStats() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((r) => (
+                  {rows.map((r) => {
+                    const trade = tradeOf(r.name, trades);
+                    const key = trade ?? "non_affecte";
+                    return (
                     <tr key={r.name} className="border-t border-border">
                       <td className="py-2">
-                        <span className="font-bold">{r.name}</span>
-                        {!r.userId ? (
-                          <span className="ml-2 rounded px-1 text-[10px] font-bold uppercase text-status-watch">
-                            non rattaché
-                          </span>
-                        ) : null}
+                        <div className="flex items-stretch gap-2">
+                          <span
+                            aria-hidden
+                            title={TRADE_LABEL[key]}
+                            className={`w-1 shrink-0 rounded-full ${TRADE_BAR[key]}`}
+                          />
+                          <div className="min-w-0">
+                            <span className="font-bold">{r.name}</span>
+                            <span className="sr-only"> ({TRADE_LABEL[key]})</span>
+                            {!r.userId ? (
+                              <span className="ml-2 rounded px-1 text-[10px] font-bold uppercase text-status-watch">
+                                non rattaché
+                              </span>
+                            ) : null}
+                            {editing && isManager ? (
+                              <select
+                                aria-label={`Métier de ${r.name}`}
+                                value={trade ?? ""}
+                                disabled={saveTrade.isPending}
+                                onChange={(e) =>
+                                  saveTrade.mutate({
+                                    name: r.name,
+                                    siteId: isGroup ? null : activeSite,
+                                    trade: asTrade(e.target.value),
+                                  })
+                                }
+                                className="mt-1 block rounded border border-border bg-background px-1 py-1 text-xs"
+                              >
+                                <option value="">Non affecté</option>
+                                <option value="mecanique">Mécanique</option>
+                                <option value="carrosserie">Carrosserie</option>
+                              </select>
+                            ) : null}
+                          </div>
+                        </div>
                       </td>
                       <td className="py-2 text-right">{hours(r.agg.purchased)}</td>
                       <td className="py-2 text-right">{hours(r.agg.spent)}</td>
@@ -140,7 +251,8 @@ function TeamStats() {
                       <td className="py-2 text-right">{pct(r.agg.profitability)}</td>
                       <td className="py-2 text-right">{hours(r.agg.billed)}</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
                 <tfoot>
                   {/* Total : ratios recalculés sur les agrégats, jamais moyennés. */}
@@ -155,6 +267,14 @@ function TeamStats() {
                 </tfoot>
               </table>
             </div>
+            <ul className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-xs text-foreground" aria-label="Légende des métiers">
+              {TRADE_KEYS.map((k) => (
+                <li key={k} className="flex items-center gap-1.5">
+                  <span aria-hidden className={`h-3 w-1 rounded-full ${TRADE_BAR[k]}`} />
+                  {TRADE_LABEL[k]}
+                </li>
+              ))}
+            </ul>
           </div>
         ) : null}
 

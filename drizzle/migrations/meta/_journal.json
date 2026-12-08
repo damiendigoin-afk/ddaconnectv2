@@ -505,6 +505,13 @@
       "when": 1796054284839,
       "tag": "0071_tour_notification_manual_uncertain",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1796725170520,
+      "tag": "0072_winmotor_operators_trade",
+      "breakpoints": true
     }
   ]
 }

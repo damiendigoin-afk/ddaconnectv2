@@ -1,0 +1,3 @@
+ALTER TABLE public.winmotor_operators ADD COLUMN IF NOT EXISTS trade text;
+ALTER TABLE public.winmotor_operators ADD CONSTRAINT winmotor_operators_trade_check CHECK (trade IS NULL OR trade IN ('mecanique','carrosserie'));
+COMMENT ON COLUMN public.winmotor_operators.trade IS 'Métier du productif (mecanique/carrosserie), affecté explicitement par un manager ; NULL = non affecté. Jamais déduit du nom.';
