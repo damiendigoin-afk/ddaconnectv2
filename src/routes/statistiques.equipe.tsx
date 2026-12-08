@@ -32,11 +32,11 @@ import {
   type TradeFilter,
 } from "@/lib/stats";
 
-/** Couleur fixe par métier : lisible en clair comme en sombre, toujours doublée d'un libellé. */
+/** Repère fixe par métier : lisible en clair comme en sombre, toujours doublé d'un libellé. */
 const TRADE_BAR: Record<Trade | "non_affecte", string> = {
-  mecanique: "bg-blue-600",
-  carrosserie: "bg-orange-500",
-  non_affecte: "bg-gray-400",
+  mecanique: "bg-gray-500",
+  carrosserie: "bg-red-600",
+  non_affecte: "border border-dashed border-muted-foreground bg-transparent",
 };
 const TRADE_KEYS = ["mecanique", "carrosserie", "non_affecte"] as const;
 const FILTERS: { id: TradeFilter; label: string }[] = [
