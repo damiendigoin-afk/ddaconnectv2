@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { workshopDayBounds, formatWorkshopTime } from "@/lib/datetime";
 import { filterOrdersByQuery } from "@/lib/order-search";
 import { filterBySupplier } from "@/lib/shipment-rules";
-import { isDeliveryNoteMail, isDocumentMail, operationalMails, supplierMailPrefilter } from "@/lib/supplier-mail-filter";
+import { isDeliveryNoteMail, isDocumentMail, isReceptionDocKind, operationalMails, supplierMailPrefilter } from "@/lib/supplier-mail-filter";
+import { buildReceptionFeed, docMarker, docOrderLines, filterFeed, UNREAD_MAIL_SUPPLIER } from "@/lib/reception-feed";
+import { supplierFilterOptions } from "@/lib/shipment-rules";
 
 const sites = [{ id: "CAS", code: "castillon" }, { id: "LAL", code: "dda" }];
 const bl = (over: Record<string, unknown> = {}) => ({
@@ -89,5 +91,54 @@ describe("recherche dans les commandes en attente", () => {
     expect(ids("etrier", "faurie")).toEqual(["a"]);
     expect(ids("etrier", "cazes")).toEqual(["b"]);
     expect(ids("50912", "faurie")).toEqual([]);
+  });
+});
+
+describe("file unique de réception : commandes + BL", () => {
+  const orders = [
+    { id: "old", created_at: "2026-11-20T09:00:00Z", supplier_id: "hub", suppliers: { name: "HUB PR BRIVE - GROUPE FAURIE" }, requested_or_number: "51000", supplier_order_ref: "47000001", comment: null, plate: null, part_order_lines: [{ physical_reference: "8200123456", designation: "Rotule" }] },
+    { id: "o7", created_at: "2026-12-07T09:56:27Z", supplier_id: "hub", suppliers: { name: "HUB PR BRIVE - GROUPE FAURIE" }, requested_or_number: "51803", supplier_order_ref: "48515423", comment: null, plate: null, part_order_lines: [] },
+  ];
+  // Données réelles assainies du BL APV_20261208_924405 (lu « facture » alors que le mail est un BL).
+  const bl = { id: "d1", file_name: "APV_20261208_924405.pdf", site_id: "CAS", received_at: "2026-12-08T13:47:03Z", from_mail: true,
+    extracted: { doc_kind: "facture", supplier: "FAURIE AUTO BRIVE HUB", document_number: "924405", order_reference: "48567017", or_number: "51607", lines: [{ reference: "410608885R", label: "PLAQUETTE GARNIE FRN AV (A)", quantity: 1, unit_price: 57.78, discount_pct: null, amount: 57.78 }] } };
+  const unknown = { id: "d2", file_name: "scan.pdf", site_id: "CAS", received_at: "2026-12-01T08:00:00Z", from_mail: false, extracted: { doc_kind: "bl", supplier: "Garage Dupont", lines: [] } };
+  const mail = { attachmentId: "a9", filename: "APV_20261208_924500.pdf", sent_at: "2026-12-08T14:00:00Z", from: "jc.lareynie via Bon de Livraison Castillon", subject: "Votre original Bon de Livraison", site_id: "CAS", state: "queued" as const };
+  const resolve = (d: { id: string }) => (d.id === "d1" ? { id: "hub", name: "HUB PR BRIVE - GROUPE FAURIE" } : null);
+  const feed = buildReceptionFeed(orders, [bl, unknown], [mail], resolve);
+
+  it("une seule liste, du plus récent au plus ancien, sans masquer les commandes anciennes", () => {
+    expect(feed.map((i) => i.key)).toEqual(["m:a9", "d:d1", "o:o7", "d:d2", "o:old"]);
+  });
+  it("un seul menu fournisseur : le BL rejoint la fiche de ses commandes", () => {
+    expect(supplierFilterOptions(feed)).toEqual([
+      { id: UNREAD_MAIL_SUPPLIER.id, name: UNREAD_MAIL_SUPPLIER.name, count: 1 },
+      { id: "doc:garage dupont", name: "Garage Dupont", count: 1 },
+      { id: "hub", name: "HUB PR BRIVE - GROUPE FAURIE", count: 3 },
+    ]);
+    expect(filterBySupplier(feed, "hub").map((i) => i.key)).toEqual(["d:d1", "o:o7", "o:old"]);
+  });
+  it("la recherche retrouve le BL par ses vraies références, désignations et repères", () => {
+    const keys = (q: string, sup = "") => filterFeed(filterBySupplier(feed, sup), q).map((i) => i.key);
+    expect(keys("410608885 R")).toEqual(["d:d1"]);
+    expect(keys("plaquette garnie")).toEqual(["d:d1"]);
+    expect(keys("51607")).toEqual(["d:d1"]);
+    expect(keys("924405")).toEqual(["d:d1"]);
+    expect(keys("48567017", "hub")).toEqual(["d:d1"]);
+    expect(keys("rotule", "hub")).toEqual(["o:old"]);
+    expect(keys("410608885R", "doc:garage dupont")).toEqual([]);
+    expect(keys("")).toHaveLength(5);
+  });
+  it("carte BL : repères et lignes du document, sans quantité reçue", () => {
+    expect(docMarker(bl.extracted)).toBe("OR 51607 · BL 924405 · commande 48567017");
+    expect(docOrderLines(bl.extracted)).toEqual([{ line_kind: "part", physical_reference: "410608885R", designation: "PLAQUETTE GARNIE FRN AV (A)", qty_ordered: 1, expected_unit_cost_ht: 57.78 }]);
+  });
+  it("document de la file : BL, type non lu, ou arrivé par un mail de BL ; pas une facture seule", () => {
+    expect(isReceptionDocKind("bl")).toBe(true);
+    expect(isReceptionDocKind(null)).toBe(true);
+    expect(isReceptionDocKind("facture", "Votre original Bon de Livraison")).toBe(true);
+    expect(isReceptionDocKind("facture", "Votre original de Facture")).toBe(false);
+    expect(isReceptionDocKind("avoir")).toBe(false);
+    expect(isReceptionDocKind("commande")).toBe(false);
   });
 });

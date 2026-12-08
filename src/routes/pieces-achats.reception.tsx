@@ -28,8 +28,11 @@ import { Check } from "lucide-react";
 import { findFrenchPlate, formatPlate, normalizePlate, plateAfterOrderPick, winmotorOrHistory } from "@/lib/plate";
 import { supabase } from "@/integrations/supabase/client";
 import { OrderLinesCompact } from "@/components/parts/OrderLinesCompact";
-import { TodayBlMails } from "@/components/parts/TodayBlMails";
-import { filterOrdersByQuery } from "@/lib/order-search";
+import { useBlMailAutoRead } from "@/components/parts/useBlMailAutoRead";
+import { useMailAttachmentActions } from "@/components/parts/useMailAttachmentActions";
+import { buildReceptionFeed, docMarker, docOrderLines, filterFeed } from "@/lib/reception-feed";
+import { fetchReceptionDocs } from "@/lib/supplier-docs";
+import { formatWorkshopDateTime } from "@/lib/datetime";
 import { MultiOrderReception } from "@/components/parts/MultiOrderReception";
 import { dispatchDocLines, type MoOrder } from "@/lib/multi-order-reception";
 import { defaultFreeReference, linesAfterOrderPick } from "@/lib/receipt-lines";
@@ -106,8 +109,7 @@ function ReceptionPage() {
         ) : (
           <>
             <DocDropZone title="Scanner / déposer un BL" hint="Glissez-déposez le bon de livraison (PDF, photo, capture) : rapprochement automatique" busy={busy} busyLabel={stage ? READ_STAGE_LABEL[stage] : undefined} onFile={onFile} />
-            <TodayBlMails onDoc={setDoc} />
-            <PendingOrderList onPick={(id) => { setOrderId(id); setMode("order"); }} />
+            <PendingOrderList onPick={(id) => { setOrderId(id); setMode("order"); }} onDoc={setDoc} />
             <button className={`${btnGhost} w-full`} onClick={() => setMode("physical")}>Réception physique sans document</button>
             <p className="text-xs text-muted-foreground">Seule la validation d'une réception physique fait bouger le stock. Un BL reçu par e-mail sans livraison ne change rien au stock.</p>
             <RecentReceipts />
@@ -118,8 +120,11 @@ function ReceptionPage() {
   );
 }
 
-function PendingOrderList({ onPick }: { onPick: (id: string) => void }) {
+function PendingOrderList({ onPick, onDoc }: { onPick: (id: string) => void; onDoc: (doc: SupplierDoc) => void }) {
   const { readSite, siteName, actor } = usePartsCtx();
+  const suppliers = useSuppliers();
+  const mailAct = useMailAttachmentActions();
+  const auto = useBlMailAutoRead();
   const qc = useQueryClient();
   const [busyId, setBusyId] = useState<string | null>(null);
   async function allArrived(id: string) {
@@ -136,37 +141,79 @@ function PendingOrderList({ onPick }: { onPick: (id: string) => void }) {
     }
   }
   const q = useQuery({ queryKey: ["open-orders", readSite], queryFn: async () => pendingReceptionOrders(await listOrders({ siteId: readSite })) });
+  // BL reçus (documents non traités du site), lus une fois : mêmes cartes, même filtre, même recherche que les commandes.
+  const docs = useQuery({ queryKey: ["reception-docs", readSite], queryFn: () => fetchReceptionDocs(readSite), refetchInterval: 60_000 });
   const [supplierId, setSupplierId] = useState("");
-  const options = supplierFilterOptions((q.data ?? []) as never);
   const [query, setQuery] = useState("");
-  const bySupplier = filterBySupplier(q.data ?? [], options.some((o) => o.id === supplierId) ? supplierId : "");
-  // Recherche libre combinée au filtre fournisseur (intersection), sans nouvelle requête.
-  const shown = filterOrdersByQuery(bySupplier, query);
+  const supList = suppliers.data ?? [];
+  const feed = buildReceptionFeed(
+    q.data ?? [],
+    docs.data ?? [],
+    auto.pending.map((p) => ({ attachmentId: p.attachment.id, filename: p.attachment.filename, sent_at: p.mail.sent_at, from: p.mail.from_name ?? p.mail.from_address, subject: p.mail.subject, site_id: p.mail.effective_site_id, state: p.state, message: p.message, source: p })),
+    (d) => { const id = docSupplierId(d.extracted, supList); const sup = id ? supList.find((x) => x.id === id) : null; return sup ? { id: sup.id, name: sup.name } : null; },
+  );
+  const options = supplierFilterOptions(feed);
+  const bySupplier = filterBySupplier(feed, options.some((o) => o.id === supplierId) ? supplierId : "");
+  // Recherche libre combinée au filtre fournisseur (intersection), sans nouvelle requête ni relecture.
+  const shown = filterFeed(bySupplier, query);
   const searching = query.trim().length > 0;
+  const loaded = !!q.data && !!docs.data;
+  const readError = [q, docs].map((x) => (x.isError ? (x.error instanceof Error ? x.error.message : "Lecture impossible.") : null)).find(Boolean) ?? auto.error;
+  async function openMailDoc(p: (typeof auto.pending)[number]) {
+    const r = await mailAct.importAttachment(p.mail, p.attachment);
+    const doc = r ? r.doc ?? (await getSupplierDoc(r.docId)) : null;
+    if (doc) onDoc(doc);
+  }
   return (
     <section className="space-y-2">
-      <h2 className="text-xs font-bold uppercase text-muted-foreground">Commandes en attente de réception</h2>
+      <h2 className="text-xs font-bold uppercase text-muted-foreground">Commandes et BL en attente de réception</h2>
       {options.length ? (
         <select className={inputCls} aria-label="Filtrer par fournisseur" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
-          <option value="">Tous les fournisseurs ({(q.data ?? []).length})</option>
+          <option value="">Tous les fournisseurs ({feed.length})</option>
           {options.map((o) => <option key={o.id} value={o.id}>{o.name} ({o.count})</option>)}
         </select>
       ) : null}
-      {q.data?.length ? (
+      {feed.length ? (
         <div className="relative">
           <input type="search" className={`${inputCls} pr-24`} aria-label="Rechercher une commande" placeholder="Repère, n° commande, référence ou désignation" value={query} onChange={(e) => setQuery(e.target.value)} />
           {searching ? <button type="button" onClick={() => setQuery("")} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md border-2 border-border bg-card px-2 py-1 text-xs font-extrabold uppercase">Effacer</button> : null}
         </div>
       ) : null}
-      {q.isError ? <p role="alert" className="card-surface p-3 text-sm font-bold text-destructive">{q.error instanceof Error ? q.error.message : "Lecture des commandes impossible."}</p> : null}
-      {q.data && !q.data.length ? <p className="card-surface p-3 text-sm text-muted-foreground">Aucune commande en attente sur ce site.</p> : null}
-      {q.data?.length && searching ? (
+      {readError ? <p role="alert" className="card-surface p-3 text-sm font-bold text-destructive">{readError}</p> : null}
+      {loaded && !feed.length ? <p className="card-surface p-3 text-sm text-muted-foreground">Aucune commande ni BL en attente sur ce site.</p> : null}
+      {feed.length && searching ? (
         <p className="text-xs font-bold" role="status" data-testid="order-search-count">
-          {shown.length ? `${shown.length} commande${shown.length > 1 ? "s" : ""} trouvée${shown.length > 1 ? "s" : ""} sur ${bySupplier.length}` : `Aucune commande ne correspond à « ${query.trim()} »${supplierId ? " chez ce fournisseur" : ""}.`}
+          {shown.length ? `${shown.length} résultat${shown.length > 1 ? "s" : ""} sur ${bySupplier.length}` : `Aucune commande ni BL ne correspond à « ${query.trim()} »${supplierId ? " chez ce fournisseur" : ""}.`}
         </p>
       ) : null}
-      {shown.map((o) => (
-        <div key={o.id} className="rounded-xl border-2 border-border bg-card p-3 text-left text-sm">
+      {shown.map((it) => {
+        if (it.kind === "doc") {
+          const d = it.doc;
+          return (
+            <button key={it.key} type="button" data-testid="feed-bl" className="block w-full rounded-xl border-2 border-border bg-card p-3 text-left text-sm" onClick={() => onDoc(d)}>
+              <div className="flex justify-between gap-2"><b>{it.suppliers?.name ?? "Fournisseur à préciser"}</b><span className="flex gap-1"><Badge tone="brand">{d.from_mail ? "BL reçu par e-mail" : "BL reçu"}</Badge>{d.extracted.requires_review ? <Badge tone="warn">À vérifier</Badge> : null}</span></div>
+              <div className="text-xs text-muted-foreground">{siteName(d.site_id)} · {docMarker(d.extracted)} · {formatWorkshopDateTime(d.received_at)}</div>
+              <OrderLinesCompact docLines lines={docOrderLines(d.extracted)} />
+            </button>
+          );
+        }
+        if (it.kind === "mail") {
+          const p = it.mail.source;
+          return (
+            <div key={it.key} data-testid="feed-bl-mail" className="rounded-xl border-2 border-dashed border-border bg-card p-3 text-sm">
+              <div className="flex justify-between gap-2"><b className="truncate">{it.mail.from ?? "E-mail"}</b><Badge tone={it.mail.state === "failed" ? "warn" : "muted"}>{it.mail.state === "failed" ? "BL à lire" : it.mail.state === "reading" ? "Lecture du BL…" : "BL en attente de lecture"}</Badge></div>
+              <div className="text-xs text-muted-foreground">{siteName(it.mail.site_id)} · {it.mail.filename} · {formatWorkshopDateTime(it.mail.sent_at)}</div>
+              {it.mail.state === "failed" ? <p className="mt-1 text-xs font-bold">{mailAct.failed[p.attachment.id] ?? it.mail.message}</p> : null}
+              <div className="mt-2 flex flex-wrap gap-3 text-xs font-extrabold uppercase">
+                <button type="button" className="underline disabled:opacity-50" disabled={mailAct.previewing === p.attachment.id} onClick={() => void mailAct.preview(p.attachment)}>{mailAct.previewing === p.attachment.id ? "Ouverture…" : "Voir le PDF"}</button>
+                {it.mail.state === "failed" ? <button type="button" className="underline disabled:opacity-50" disabled={mailAct.importing !== null} onClick={() => void openMailDoc(p)}>{mailAct.importing === p.attachment.id ? "Lecture…" : "Réceptionner"}</button> : null}
+              </div>
+            </div>
+          );
+        }
+        const o = it.order;
+        return (
+        <div key={it.key} className="rounded-xl border-2 border-border bg-card p-3 text-left text-sm">
           <button type="button" className="block w-full text-left" onClick={() => onPick(o.id)}>
           <div className="flex justify-between gap-2"><b>{(o.suppliers as { name: string } | null)?.name ?? "Fournisseur à préciser"}</b><span className="flex gap-1">{hasPendingShipment(o as never) ? <Badge tone="warn">Expédiée</Badge> : null}{o.status === "partial" ? <Badge tone="warn">Reliquat</Badge> : null}</span></div>
           <div className="text-xs text-muted-foreground">
@@ -181,7 +228,8 @@ function PendingOrderList({ onPick }: { onPick: (id: string) => void }) {
             </div>
           ) : null}
         </div>
-      ))}
+        );
+      })}
     </section>
   );
 }

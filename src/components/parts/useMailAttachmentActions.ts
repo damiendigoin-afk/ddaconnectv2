@@ -47,6 +47,7 @@ export function useMailAttachmentActions() {
       toast.success(`${a.filename} ajouté à DDA`);
       void qc.invalidateQueries({ queryKey: ["supplier-mails"] });
       void qc.invalidateQueries({ queryKey: ["pending-docs"] });
+      void qc.invalidateQueries({ queryKey: ["reception-docs"] });
       return { docId: r.doc.id, doc: r.doc, existing: false };
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Import impossible");

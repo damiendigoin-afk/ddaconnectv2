@@ -16,8 +16,31 @@ function SimplifiedMetaLine({ order }: { order: OrderMeta }) {
   );
 }
 
-export function OrderLinesCompact({ lines, order }: { lines: PendingOrderLine[]; order?: OrderMeta | null }) {
+/** Lignes d'un BL reçu (pas encore une commande ni une réception) : mêmes colonnes utiles, quantité du document. */
+function DocLinesCompact({ parts }: { parts: PendingOrderLine[] }) {
+  const cols = "md:grid-cols-[1.15fr_2fr_0.7fr_0.8fr]";
+  return (
+    <div className="mt-2 border-t border-border pt-2">
+      <div className={`hidden gap-2 px-1 text-[10px] font-extrabold uppercase text-muted-foreground md:grid ${cols}`}>
+        <span>Référence</span><span>Désignation</span><span>Quantité BL</span><span>PA HT</span>
+      </div>
+      <div className="space-y-1">
+        {parts.map((line, index) => (
+          <div key={`${line.physical_reference}-${index}`} className={`grid grid-cols-2 gap-x-2 gap-y-1 rounded-md border border-border bg-background p-2 text-xs md:items-center md:border-0 md:border-t md:bg-transparent md:px-1 md:py-1.5 ${cols}`}>
+            <span className="font-bold">{line.physical_reference || "—"}</span>
+            <span className="col-span-2 min-w-0 md:col-span-1">{line.designation || "—"}</span>
+            <span><span className="text-muted-foreground md:hidden">Quantité BL : </span>{line.qty_ordered ?? "?"}</span>
+            <span><span className="text-muted-foreground md:hidden">PA HT : </span>{fmtEur(line.expected_unit_cost_ht)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function OrderLinesCompact({ lines, order, docLines }: { lines: PendingOrderLine[]; order?: OrderMeta | null; docLines?: boolean }) {
   const parts = lines.filter((line) => line.line_kind === "part");
+  if (docLines && parts.length) return <DocLinesCompact parts={parts} />;
   const simplified = order?.order_mode === "simplified";
   if (!parts.length) {
     // Commande simplifiée : commentaire / créateur / heure sont l'information principale, jamais remplacés par « Contenu non détaillé ».

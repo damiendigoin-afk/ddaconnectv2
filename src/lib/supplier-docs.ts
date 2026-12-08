@@ -1,4 +1,4 @@
-import { CLOSED_TRIAGE, mailFullyImported, operationalMails, supplierMailPrefilter } from "@/lib/supplier-mail-filter";
+import { CLOSED_TRIAGE, isReceptionDocKind, mailFullyImported, operationalMails, supplierMailPrefilter } from "@/lib/supplier-mail-filter";
 /**
  * validation manuelle obligatoire puis suivi d'état.
  * Réutilise la table `inbox_documents` existante : aucune nouvelle table.
@@ -357,6 +357,51 @@ export async function fetchSupplierMails(
   return out.slice(0, max);
 }
 
+export type ReceptionDoc = SupplierDoc & { received_at: string; from_mail: boolean };
+
+/**
+ * BL en attente de réception du site (60 jours) : documents non traités, lus comme BL ou arrivés par un mail de BL,
+ * sans réception validée ni expédition déjà rapprochée à une commande (la carte commande les porte alors). Lecture seule.
+ */
+export async function fetchReceptionDocs(siteId: string | null): Promise<ReceptionDoc[]> {
+  const since = new Date(Date.now() - 60 * 86400000).toISOString();
+  let q = supabase
+    .from("inbox_documents")
+    .select("id,file_name,storage_path,mime_type,status,note,plate,customer_name,linked_kind,linked_id,site_id,created_at,extracted,source_email_id")
+    .eq("doc_type", SUPPLIER_DOC_TYPE)
+    .eq("status", "non_traite")
+    .gte("created_at", since)
+    .order("created_at", { ascending: false })
+    .limit(200);
+  if (siteId) q = q.eq("site_id", siteId);
+  const { data, error } = await q;
+  if (error) throw new Error(`Lecture des BL en attente impossible : ${error.message}`);
+  const rows = data ?? [];
+  if (!rows.length) return [];
+  const ids = rows.map((d) => d.id);
+  const mailIds = [...new Set(rows.map((d) => d.source_email_id).filter((v): v is string => !!v))];
+  const [mails, ships, recs] = await Promise.all([
+    mailIds.length ? supabase.from("emails").select("id, sent_at, subject").in("id", mailIds) : Promise.resolve({ data: [], error: null }),
+    supabase.from("part_order_shipments").select("source_document_id").in("source_document_id", ids),
+    supabase.from("part_receipts").select("source_document_id, status").in("source_document_id", ids),
+  ]);
+  const failed = mails.error ?? ships.error ?? recs.error;
+  if (failed) throw new Error(`Lecture des BL en attente impossible : ${failed.message}`);
+  const mailById = new Map((mails.data ?? []).map((m) => [m.id, m]));
+  const handled = new Set<string>();
+  for (const r of ships.data ?? []) if (r.source_document_id) handled.add(r.source_document_id);
+  for (const r of recs.data ?? []) if (r.source_document_id && r.status !== "cancelled") handled.add(r.source_document_id);
+  const docs = rows
+    .filter((d) => !handled.has(d.id))
+    .map(({ source_email_id, ...d }) => {
+      const mail = source_email_id ? mailById.get(source_email_id) : undefined;
+      return { doc: { ...d, extracted: toExtract(d.extracted), received_at: mail?.sent_at ?? d.created_at, from_mail: !!source_email_id }, subject: mail?.subject ?? null };
+    })
+    .filter((x) => isReceptionDocKind(x.doc.extracted.doc_kind, x.subject))
+    .map((x) => x.doc);
+  return dedupeDocs(docs);
+}
+
 export async function getSupplierDoc(id: string): Promise<SupplierDoc | null> {
   const { data } = await supabase
     .from("inbox_documents")
@@ -375,6 +420,8 @@ export async function importEmailAttachment(opts: {
   userName?: string | null;
   fetchFile: (attachmentId: string) => Promise<{ ok: true; filename: string; mime: string; base64: string } | { ok: false; reason: string; message: string }>;
   read: (file: File) => Promise<{ file: File; extracted: InvoiceExtract; warning?: string | null }>;
+  /** Lecture automatique à l'affichage : fiche créée seulement si la lecture est exploitable, statut du mail inchangé. */
+  auto?: boolean;
 }): Promise<{ doc: SupplierDoc | null; existing: string | null; warning?: string | null; error?: string }> {
   const { data: dup } = await supabase.from("inbox_documents").select("id").eq("source_email_attachment_id", opts.attachment.id).maybeSingle();
   if (dup) return { doc: null, existing: dup.id };
@@ -383,6 +430,9 @@ export async function importEmailAttachment(opts: {
   const bytes = Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0));
   const file = new File([bytes], f.filename, { type: f.mime });
   const r = await opts.read(file);
+  if (opts.auto && !r.extracted.supplier && !(r.extracted.lines ?? []).length) {
+    return { doc: null, existing: null, error: r.warning ?? "Lecture automatique incomplète." };
+  }
   const doc = await uploadSupplierDoc({
     file: r.file,
     extracted: r.extracted,
@@ -393,7 +443,7 @@ export async function importEmailAttachment(opts: {
     sourceEmailAttachmentId: opts.attachment.id,
   });
   const others = opts.mail.attachments.map((a) => (a.id === opts.attachment.id ? { ...a, imported_doc_id: doc.id } : a));
-  if (mailFullyImported(others)) {
+  if (!opts.auto && mailFullyImported(others)) {
     await supabase.from("emails").update({ triage_status: "traite" }).eq("id", opts.mail.id);
   }
   return { doc, existing: null, warning: r.warning ?? null };

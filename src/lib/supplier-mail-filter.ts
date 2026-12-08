@@ -79,6 +79,12 @@ const BL_HINT = /(bon de livraison|bon[ _-]?de[ _-]?liv|\bb\.?l\b|livraison)/;
 const BL_FILE = /(^|[^a-z])bl([^a-z]|$)|livraison|bon[ _-]?de[ _-]?liv/;
 const NOT_BL = /(facture|\bavoir\b|bon de retour|releve)/;
 
+/** Document à présenter dans la file de réception : lu comme BL, type non lu, ou arrivé par un mail de BL (même lu « facture »). */
+export function isReceptionDocKind(docKind: string | null | undefined, mailSubject?: string | null): boolean {
+  if (mailSubject && BL_HINT.test(norm(mailSubject))) return true;
+  return !norm(docKind) || importDestination(docKind) === "reception";
+}
+
 /** Bon de livraison probable : indice BL dans l'objet ou le nom de PJ ; l'adresse dédiée BL suffit sauf objet facture/avoir. */
 export function isDeliveryNoteMail(m: Pick<MailLite, "from_address" | "to_addresses" | "cc_addresses" | "subject" | "files">): boolean {
   if (!isDocumentMail(m)) return false;
