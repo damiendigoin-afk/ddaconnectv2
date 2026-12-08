@@ -6,7 +6,7 @@ import { supabase } from "@/integrations/supabase/client";
  */
 export const USER_FUNCTIONS = [
   { key: "comptabilite", label: "Comptabilité" },
-  { key: "valider_notes_frais", label: "Validation notes de frais" },
+  { key: "valider_notes_frais", label: "Validation notes de frais (sans effet : managers uniquement)" },
   { key: "vente", label: "Vente" },
   { key: "atelier", label: "Atelier" },
   { key: "magasin_achats", label: "Magasin / achats" },

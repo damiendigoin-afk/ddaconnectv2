@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { expenseRights } from "./expense-rights";
 import { expenseTransition, type ExpenseAction } from "./expenses";
 
 const actionInput = z.object({
@@ -27,10 +28,12 @@ export const transitionExpense = createServerFn({ method: "POST" })
       ((modules ?? []) as { module_key: string; allowed: boolean }[]).filter((row) => row.allowed).map((row) => row.module_key),
     );
     const manager = roleSet.has("manager");
-    const hasMenu = moduleSet.has("notes_frais");
-    // V3 : accès au menu Notes de frais = accès à toutes ses fonctions.
-    const canValidate = manager || hasMenu || functionSet.has("valider_notes_frais") || moduleSet.has("notes_frais_valider");
-    const canAccount = manager || hasMenu || functionSet.has("comptabilite") || moduleSet.has("notes_frais_compta");
+    // Validation / refus : manager uniquement. Comptabilité : droit explicite, jamais le simple menu.
+    const { canValidate, canAccount } = expenseRights({
+      isManager: manager,
+      hasModule: (key) => moduleSet.has(key),
+      hasFunction: (key) => functionSet.has(key),
+    });
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: note } = await supabaseAdmin

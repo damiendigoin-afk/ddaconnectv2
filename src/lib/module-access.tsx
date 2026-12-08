@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { fetchModuleAccess, MODULES, type ModuleKey } from "@/lib/access";
 import { useAuth } from "@/lib/auth";
+import { expenseRights } from "@/lib/expense-rights";
 import { fetchUserFunctions } from "@/lib/user-functions";
 
 /**
@@ -65,17 +66,18 @@ export function usePermissions() {
   const hasModule = (key: string) => modules.data?.has(key) ?? false;
   const hasFunction = (key: string) => functions.data?.has(key) ?? false;
 
+  const rights = expenseRights({ isManager, hasModule, hasFunction });
+
   return {
     ready: !loading && !!uid && !modules.isLoading && !functions.isLoading,
     isManager,
     hasModule,
     hasFunction,
     /** Saisie d'une note : ouverte à tout utilisateur ayant le module. */
-    canCreateExpense: isManager || hasModule("notes_frais") || hasModule("notes_frais_creer"),
-    // V3 : une seule notion — accès au menu = accès à toutes ses fonctions.
-    canValidateExpenses:
-      isManager || hasModule("notes_frais") || hasFunction("valider_notes_frais") || hasModule("notes_frais_valider"),
-    canAccountExpenses:
-      isManager || hasModule("notes_frais") || hasFunction("comptabilite") || hasModule("notes_frais_compta"),
+    canCreateExpense: rights.canCreate,
+    /** Validation : manager uniquement (voir expense-rights.ts). */
+    canValidateExpenses: rights.canValidate,
+    /** Comptabilité : manager ou droit comptable explicite, jamais le simple menu. */
+    canAccountExpenses: rights.canAccount,
   };
 }

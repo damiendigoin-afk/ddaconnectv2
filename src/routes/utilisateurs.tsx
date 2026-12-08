@@ -493,8 +493,8 @@ function UserEditor({
 
       {/* V3 : plus de droits fins — l'accès à un menu donne accès à toutes ses fonctions. */}
       <p className="text-[11px] text-muted-foreground">
-        Droits simplifiés : cocher un menu donne accès à toutes ses fonctions (ex. Notes de frais :
-        saisie, validation et comptabilisation).
+        Droits simplifiés : cocher un menu donne accès à toutes ses fonctions. Exception Notes de
+        frais : le menu ouvre la saisie et le suivi de ses propres notes ; seuls les managers valident.
       </p>
 
       <div className="space-y-2">

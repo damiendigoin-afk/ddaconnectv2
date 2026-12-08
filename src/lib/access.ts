@@ -36,7 +36,7 @@ export const MODULES = [
   // --------------------------------------------------- Communication
   { key: "communication", label: "Communication", group: "Communication", prefixes: ["/communication"] },
   // ------------------------------------------------------ Équipe & RH
-  { key: "notes_frais", label: "Notes de frais", group: "Équipe & RH", prefixes: ["/notes-frais"], hint: "Accès complet : saisie, validation et comptabilisation" },
+  { key: "notes_frais", label: "Notes de frais", group: "Équipe & RH", prefixes: ["/notes-frais"], hint: "Saisie et suivi de ses notes ; validation réservée aux managers" },
   // ---------------------------------------- Statistiques & pilotage
   { key: "statistiques", label: "Mes statistiques", group: "Statistiques & pilotage", prefixes: ["/statistiques"] },
   { key: "stats_equipe", label: "Productivité", group: "Statistiques & pilotage" },

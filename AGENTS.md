@@ -9,7 +9,7 @@
 > the editor, so keep the branch in a working state.
 <!-- LOVABLE:END -->
 - V3 navigation: home = search + scan + Atelier / Pièces & achats / Notes de frais first; `/atelier` and `/pieces-achats` hubs; `/magasin` redirects. Why: OR-centric workshop flow.
-- Rights = menu access only (module key grants all functions of that menu; legacy fine keys still honoured server-side). Why: V3 simplification.
+- Rights = menu access only (module key grants all functions of that menu; legacy fine keys still honoured server-side; expense notes excepted, see src/lib/AGENTS.md). Why: V3 simplification.
 - DDA never creates official OR numbers; a dossier without WinMotor OR is labelled "Dossier DDA — en attente OR WinMotor" and blocks time/parts/work-done actions. Why: WinMotor primacy.
 - Measures: all measure display/save goes through src/lib/measure.ts (NaN/Infinity/empty/non-numeric => null). Why: "NaN mm" leaked into reports.
 - Four-wheel tour AI uses short-lived signed private originals, never Worker-side base64; ordinary error retries retain the media fingerprint/cache, while explicit edit reanalysis may bypass it. Why: twelve full photos exhausted production memory.
