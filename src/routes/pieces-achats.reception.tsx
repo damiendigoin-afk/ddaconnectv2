@@ -28,6 +28,8 @@ import { Check } from "lucide-react";
 import { findFrenchPlate, formatPlate, normalizePlate, plateAfterOrderPick, winmotorOrHistory } from "@/lib/plate";
 import { supabase } from "@/integrations/supabase/client";
 import { OrderLinesCompact } from "@/components/parts/OrderLinesCompact";
+import { TodayBlMails } from "@/components/parts/TodayBlMails";
+import { filterOrdersByQuery } from "@/lib/order-search";
 import { MultiOrderReception } from "@/components/parts/MultiOrderReception";
 import { dispatchDocLines, type MoOrder } from "@/lib/multi-order-reception";
 import { defaultFreeReference, linesAfterOrderPick } from "@/lib/receipt-lines";
@@ -104,6 +106,7 @@ function ReceptionPage() {
         ) : (
           <>
             <DocDropZone title="Scanner / déposer un BL" hint="Glissez-déposez le bon de livraison (PDF, photo, capture) : rapprochement automatique" busy={busy} busyLabel={stage ? READ_STAGE_LABEL[stage] : undefined} onFile={onFile} />
+            <TodayBlMails onDoc={setDoc} />
             <PendingOrderList onPick={(id) => { setOrderId(id); setMode("order"); }} />
             <button className={`${btnGhost} w-full`} onClick={() => setMode("physical")}>Réception physique sans document</button>
             <p className="text-xs text-muted-foreground">Seule la validation d'une réception physique fait bouger le stock. Un BL reçu par e-mail sans livraison ne change rien au stock.</p>
@@ -135,7 +138,11 @@ function PendingOrderList({ onPick }: { onPick: (id: string) => void }) {
   const q = useQuery({ queryKey: ["open-orders", readSite], queryFn: async () => pendingReceptionOrders(await listOrders({ siteId: readSite })) });
   const [supplierId, setSupplierId] = useState("");
   const options = supplierFilterOptions((q.data ?? []) as never);
-  const shown = filterBySupplier(q.data ?? [], options.some((o) => o.id === supplierId) ? supplierId : "");
+  const [query, setQuery] = useState("");
+  const bySupplier = filterBySupplier(q.data ?? [], options.some((o) => o.id === supplierId) ? supplierId : "");
+  // Recherche libre combinée au filtre fournisseur (intersection), sans nouvelle requête.
+  const shown = filterOrdersByQuery(bySupplier, query);
+  const searching = query.trim().length > 0;
   return (
     <section className="space-y-2">
       <h2 className="text-xs font-bold uppercase text-muted-foreground">Commandes en attente de réception</h2>
@@ -145,7 +152,19 @@ function PendingOrderList({ onPick }: { onPick: (id: string) => void }) {
           {options.map((o) => <option key={o.id} value={o.id}>{o.name} ({o.count})</option>)}
         </select>
       ) : null}
+      {q.data?.length ? (
+        <div className="relative">
+          <input type="search" className={`${inputCls} pr-24`} aria-label="Rechercher une commande" placeholder="Repère, n° commande, référence ou désignation" value={query} onChange={(e) => setQuery(e.target.value)} />
+          {searching ? <button type="button" onClick={() => setQuery("")} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md border-2 border-border bg-card px-2 py-1 text-xs font-extrabold uppercase">Effacer</button> : null}
+        </div>
+      ) : null}
+      {q.isError ? <p role="alert" className="card-surface p-3 text-sm font-bold text-destructive">{q.error instanceof Error ? q.error.message : "Lecture des commandes impossible."}</p> : null}
       {q.data && !q.data.length ? <p className="card-surface p-3 text-sm text-muted-foreground">Aucune commande en attente sur ce site.</p> : null}
+      {q.data?.length && searching ? (
+        <p className="text-xs font-bold" role="status" data-testid="order-search-count">
+          {shown.length ? `${shown.length} commande${shown.length > 1 ? "s" : ""} trouvée${shown.length > 1 ? "s" : ""} sur ${bySupplier.length}` : `Aucune commande ne correspond à « ${query.trim()} »${supplierId ? " chez ce fournisseur" : ""}.`}
+        </p>
+      ) : null}
       {shown.map((o) => (
         <div key={o.id} className="rounded-xl border-2 border-border bg-card p-3 text-left text-sm">
           <button type="button" className="block w-full text-left" onClick={() => onPick(o.id)}>

@@ -57,7 +57,38 @@ export function effectiveMailSite(
   return sites.find((s) => s.code === code)?.id ?? null;
 }
 
-const CLOSED = new Set(["traite", "done", "archived", "clos", "closed", "ignore"]);
+/** Statuts de tri qui sortent un mail de la file. */
+export const CLOSED_TRIAGE = ["traite", "done", "archived", "clos", "closed", "ignore"];
+const CLOSED = new Set(CLOSED_TRIAGE);
+
+/**
+ * Pré-filtre serveur (PostgREST `or`) : sur-ensemble large de isDocumentMail, indépendant de la catégorie
+ * de tri (un BL classé « renault » doit remonter). Le filtre précis reste isDocumentMail côté lecture.
+ */
+export function supplierMailPrefilter(): string {
+  const arr = (a: string) => `{"${a}"}`;
+  return [
+    "category.in.(fournisseur,magasin,bl)",
+    ...DEDICATED_BL.flatMap((a) => [`to_addresses.cs.${arr(a)}`, `cc_addresses.cs.${arr(a)}`]),
+    `from_address.in.(${DOC_SENDERS.map((a) => `"${a}"`).join(",")})`,
+    ...["facture", "livraison", "avoir", "bon de retour", "bl"].map((w) => `subject.ilike.*${w}*`),
+  ].join(",");
+}
+
+const BL_HINT = /(bon de livraison|bon[ _-]?de[ _-]?liv|\bb\.?l\b|livraison)/;
+const BL_FILE = /(^|[^a-z])bl([^a-z]|$)|livraison|bon[ _-]?de[ _-]?liv/;
+const NOT_BL = /(facture|\bavoir\b|bon de retour|releve)/;
+
+/** Bon de livraison probable : indice BL dans l'objet ou le nom de PJ ; l'adresse dédiée BL suffit sauf objet facture/avoir. */
+export function isDeliveryNoteMail(m: Pick<MailLite, "from_address" | "to_addresses" | "cc_addresses" | "subject" | "files">): boolean {
+  if (!isDocumentMail(m)) return false;
+  const subj = norm(m.subject);
+  if (BL_HINT.test(subj)) return true;
+  if (documentAttachments(m.files).some((f) => BL_FILE.test(norm(f)))) return true;
+  if (NOT_BL.test(subj)) return false;
+  const rcpt = [...(m.to_addresses ?? []), ...(m.cc_addresses ?? [])].map((a) => norm(a).trim());
+  return rcpt.some((a) => DEDICATED_BL.includes(a));
+}
 
 export function isOpenRecent(m: Pick<MailLite, "sent_at" | "triage_status">, now = new Date(), days = 60): boolean {
   if (m.triage_status && CLOSED.has(norm(m.triage_status))) return false;

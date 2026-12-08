@@ -81,3 +81,18 @@ export function isoToWorkshopLocal(ts: string | null | undefined): string {
   const l = new Date(d.getTime() + tzOffsetMinutes(d.getTime()) * 60000).toISOString();
   return l.slice(0, 16);
 }
+
+/** Bornes UTC [start, end) du jour calendaire atelier (Europe/Paris) contenant `now`, heure d'été/hiver comprise. */
+export function workshopDayBounds(now: Date = new Date()): { day: string; start: string; end: string } {
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: WORKSHOP_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  const [y, m, d] = day.split("-").map(Number) as [number, number, number];
+  const next = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+  return { day, start: workshopLocalToIso(day)!, end: workshopLocalToIso(next)! };
+}
+
+/** Timestamp → « HH:mm » heure atelier. */
+export function formatWorkshopTime(ts: string | null | undefined): string {
+  const d = ts ? new Date(ts) : null;
+  if (!d || Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleTimeString("fr-FR", { timeZone: WORKSHOP_TZ, hour: "2-digit", minute: "2-digit" });
+}

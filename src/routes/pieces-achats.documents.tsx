@@ -1,6 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useServerFn } from "@tanstack/react-start";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Mail } from "lucide-react";
 import { toast } from "sonner";
@@ -11,8 +10,8 @@ import { ActiveSiteNote, Badge, usePartsCtx, useSuppliers } from "@/components/p
 import { listOrders } from "@/lib/parts";
 import { guessDocumentSite, matchOrders } from "@/lib/parts-site";
 import { docSiteText, readPurchaseDoc } from "@/lib/purchase-doc";
-import { fetchPendingSupplierDocs, fetchSupplierMails, importEmailAttachment, statusLabel, uploadSupplierDoc, type MailAttachment, type SupplierMail } from "@/lib/supplier-docs";
-import { fetchEmailAttachment, openEmailAttachment } from "@/lib/email-attachment.functions";
+import { fetchPendingSupplierDocs, fetchSupplierMails, statusLabel, uploadSupplierDoc, type MailAttachment, type SupplierMail } from "@/lib/supplier-docs";
+import { useMailAttachmentActions } from "@/components/parts/useMailAttachmentActions";
 import { importDestination } from "@/lib/supplier-mail-filter";
 import { mailDetail } from "@/lib/receipt-lines";
 import { DocSupplierLink } from "@/components/parts/DocSupplierLink";
@@ -38,29 +37,10 @@ function DocumentsPage() {
   const navigate = useNavigate();
   const suppliers = useSuppliers();
   const [busy, setBusy] = useState(false);
-  const [importing, setImporting] = useState<string | null>(null);
-  const [failed, setFailed] = useState<Record<string, string>>({});
-  const qc = useQueryClient();
-  const fetchFile = useServerFn(fetchEmailAttachment);
-  const openFile = useServerFn(openEmailAttachment);
+  const act = useMailAttachmentActions();
+  const { importing, failed, previewing } = act;
+  const onPreview = act.preview;
   const [openMail, setOpenMail] = useState<SupplierMail | null>(null);
-  const [previewing, setPreviewing] = useState<string | null>(null);
-
-  async function onPreview(a: MailAttachment) {
-    // Ouvre la fenêtre tout de suite (évite le bloqueur de pop-up), puis y charge le fichier.
-    const win = window.open("", "_blank");
-    setPreviewing(a.id);
-    try {
-      const r = await openFile({ data: { attachmentId: a.id } });
-      if (!r.ok) { win?.close(); toast.error(r.message); }
-      else if (win) win.location.href = r.url; else window.open(r.url, "_blank");
-    } catch (e) {
-      win?.close();
-      toast.error(e instanceof Error ? e.message : "Ouverture impossible");
-    } finally {
-      setPreviewing(null);
-    }
-  }
 
   const attRow = (m: SupplierMail, a: MailAttachment) => (
     <div key={a.id} className="flex flex-wrap items-center gap-2 text-xs">
@@ -78,25 +58,12 @@ function DocumentsPage() {
   );
 
   async function onImport(m: SupplierMail, a: MailAttachment) {
-    const siteId = m.effective_site_id ?? writeSite;
-    if (!siteId) return void toast.error("Site ambigu : choisissez le site actif dans la barre du haut.");
-    setImporting(a.id);
-    try {
-      const r = await importEmailAttachment({ mail: m, attachment: a, siteId, userId: actor.userId, userName: actor.name, fetchFile: (id) => fetchFile({ data: { attachmentId: id } }), read: readPurchaseDoc });
-      if (r.existing) { toast.info("Déjà ajouté à DDA."); void navigate({ to: "/pieces-achats/reception", search: { doc: r.existing } }); return; }
-      if (r.error || !r.doc) { setFailed((f) => ({ ...f, [a.id]: r.error ?? "Import impossible" })); return; }
-      if (r.warning) toast.warning(r.warning);
-      toast.success(`${a.filename} ajouté à DDA`);
-      void qc.invalidateQueries({ queryKey: ["supplier-mails"] });
-      void qc.invalidateQueries({ queryKey: ["pending-docs"] });
-      const dest = importDestination(r.doc.extracted.doc_kind);
-      if (dest === "reception") void navigate({ to: "/pieces-achats/reception", search: { doc: r.doc.id } });
-      else if (dest === "facture") void navigate({ to: "/factures-fournisseur" });
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Import impossible");
-    } finally {
-      setImporting(null);
-    }
+    const r = await act.importAttachment(m, a);
+    if (!r) return;
+    if (r.existing) return void navigate({ to: "/pieces-achats/reception", search: { doc: r.docId } });
+    const dest = importDestination(r.doc?.extracted.doc_kind);
+    if (dest === "reception") void navigate({ to: "/pieces-achats/reception", search: { doc: r.docId } });
+    else if (dest === "facture") void navigate({ to: "/factures-fournisseur" });
   }
   const docs = useQuery({ queryKey: ["pending-docs", readSite], queryFn: () => fetchPendingSupplierDocs(readSite) });
   const mails = useQuery({ queryKey: ["supplier-mails", readSite, sites.length], queryFn: () => fetchSupplierMails(readSite, sites) });
@@ -155,6 +122,7 @@ function DocumentsPage() {
 
         <section className="space-y-2">
           <h2 className="text-xs font-bold uppercase text-muted-foreground">Reçus par e-mail (fournisseurs)</h2>
+          {mails.isError ? <p role="alert" className="card-surface p-3 text-sm font-bold text-destructive">{mails.error instanceof Error ? mails.error.message : "Lecture des e-mails impossible."}</p> : null}
           {mails.data && !mails.data.length ? <p className="card-surface p-3 text-sm text-muted-foreground">Aucun e-mail fournisseur avec pièce jointe en attente.</p> : null}
           {(mails.data ?? []).map((m) => (
             <div key={m.id} className="rounded-xl border-2 border-border bg-card p-3 text-sm">

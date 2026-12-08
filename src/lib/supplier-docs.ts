@@ -1,4 +1,4 @@
-import { mailFullyImported, operationalMails } from "@/lib/supplier-mail-filter";
+import { CLOSED_TRIAGE, mailFullyImported, operationalMails, supplierMailPrefilter } from "@/lib/supplier-mail-filter";
 /**
  * validation manuelle obligatoire puis suivi d'état.
  * Réutilise la table `inbox_documents` existante : aucune nouvelle table.
@@ -306,37 +306,55 @@ export async function fetchPendingSupplierDocs(siteId: string | null): Promise<S
 export type SupplierMail = { id: string; sent_at: string; from_name: string | null; from_address: string | null; to_addresses: string[] | null; cc_addresses: string[] | null; body_text: string | null; snippet: string | null; subject: string | null; detected_plate: string | null; site_id: string | null; effective_site_id: string | null; files: string[]; attachments: MailAttachment[] };
 export type MailAttachment = { id: string; filename: string; mime_type: string | null; storage_path: string | null; imported_doc_id: string | null };
 
-/** Documents opérationnels reçus par e-mail (BL/factures/avoirs), ouverts, 60 derniers jours, site effectif. */
-export async function fetchSupplierMails(siteId: string | null, sites: { id: string; code: string | null }[] = []): Promise<SupplierMail[]> {
-  const since = new Date(Date.now() - 60 * 86400000).toISOString();
-  const { data } = await supabase
-    .from("emails")
-    .select("id, sent_at, from_name, from_address, to_addresses, cc_addresses, body_text, snippet, subject, detected_plate, site_id, triage_status, email_attachments(id, filename, mime_type, storage_path)")
-    .in("category", ["fournisseur", "magasin", "bl"])
-    .eq("has_attachments", true)
-    .gte("sent_at", since)
-    .order("sent_at", { ascending: false })
-    .limit(300);
+const MAIL_PAGE = 200;
+const MAIL_MAX_PAGES = 6;
+
+/**
+ * Documents opérationnels reçus par e-mail (BL/factures/avoirs), ouverts, 60 derniers jours, site effectif.
+ * La catégorie de tri n'est plus un critère : un vrai BL classé « renault » remonte. Lecture paginée jusqu'à
+ * obtenir `max` mails pertinents, pour qu'aucune limite avant filtrage ne masque les BL. Toute erreur est propagée.
+ */
+export async function fetchSupplierMails(
+  siteId: string | null,
+  sites: { id: string; code: string | null }[] = [],
+  opts: { since?: string; until?: string; max?: number; strictSite?: boolean } = {},
+): Promise<SupplierMail[]> {
+  const since = opts.since ?? new Date(Date.now() - 60 * 86400000).toISOString();
+  const max = opts.max ?? 50;
   type Row = Omit<SupplierMail, "files" | "effective_site_id" | "attachments"> & { triage_status: string | null; email_attachments: Omit<MailAttachment, "imported_doc_id">[] | null };
-  const raw = (data ?? []) as unknown as Row[];
-  const attIds = raw.flatMap((m) => (m.email_attachments ?? []).map((a) => a.id));
-  const imported = new Map<string, string>();
-  for (let i = 0; i < attIds.length; i += 200) {
-    const { data: docs } = await supabase.from("inbox_documents").select("id, source_email_attachment_id").in("source_email_attachment_id", attIds.slice(i, i + 200));
-    for (const d of docs ?? []) if (d.source_email_attachment_id) imported.set(d.source_email_attachment_id, d.id);
-  }
-  const rows = raw.map((m) => ({ ...m, files: (m.email_attachments ?? []).map((a) => a.filename) }));
-  return operationalMails(rows, sites, siteId)
-    .map((m) => {
+  const out: SupplierMail[] = [];
+  for (let page = 0; page < MAIL_MAX_PAGES && out.length < max; page++) {
+    let q = supabase
+      .from("emails")
+      .select("id, sent_at, from_name, from_address, to_addresses, cc_addresses, body_text, snippet, subject, detected_plate, site_id, triage_status, email_attachments(id, filename, mime_type, storage_path)")
+      .eq("has_attachments", true)
+      .or(supplierMailPrefilter())
+      .not("triage_status", "in", `(${CLOSED_TRIAGE.join(",")})`)
+      .gte("sent_at", since);
+    if (opts.until) q = q.lt("sent_at", opts.until);
+    const { data, error } = await q.order("sent_at", { ascending: false }).order("id").range(page * MAIL_PAGE, page * MAIL_PAGE + MAIL_PAGE - 1);
+    if (error) throw new Error(`Lecture des e-mails fournisseurs impossible : ${error.message}`);
+    const raw = (data ?? []) as unknown as Row[];
+    const rows = raw.map((m) => ({ ...m, files: (m.email_attachments ?? []).map((a) => a.filename) }));
+    const kept = operationalMails(rows, sites, siteId).filter((m) => !opts.strictSite || !siteId || m.effective_site_id === siteId);
+    const attIds = kept.flatMap((m) => (m.email_attachments ?? []).map((a) => a.id));
+    const imported = new Map<string, string>();
+    for (let i = 0; i < attIds.length; i += 200) {
+      const { data: docs, error: docErr } = await supabase.from("inbox_documents").select("id, source_email_attachment_id").in("source_email_attachment_id", attIds.slice(i, i + 200));
+      if (docErr) throw new Error(`Lecture des documents déjà ajoutés impossible : ${docErr.message}`);
+      for (const d of docs ?? []) if (d.source_email_attachment_id) imported.set(d.source_email_attachment_id, d.id);
+    }
+    for (const m of kept) {
       const docFiles = new Set(m.files);
       const attachments = (m.email_attachments ?? [])
         .filter((a) => docFiles.has(a.filename))
         .map((a) => ({ ...a, imported_doc_id: imported.get(a.id) ?? null }));
-      return { ...m, attachments };
-    })
-    // Mail entièrement ajouté à DDA : il sort de la file (même si le statut n'a pas pu être écrit).
-    .filter((m) => !mailFullyImported(m.attachments))
-    .slice(0, 50);
+      // Mail entièrement ajouté à DDA : il sort de la file (même si le statut n'a pas pu être écrit).
+      if (!mailFullyImported(attachments)) out.push({ ...m, attachments });
+    }
+    if (raw.length < MAIL_PAGE) break;
+  }
+  return out.slice(0, max);
 }
 
 export async function getSupplierDoc(id: string): Promise<SupplierDoc | null> {
