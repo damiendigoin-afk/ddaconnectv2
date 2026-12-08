@@ -6,14 +6,30 @@ import type { InvoiceExtract } from "@/lib/supplier-docs";
 type Sup = { supplier_id: string | null; suppliers: { name: string } | null };
 type Base = Sup & { key: string; at: string; search: SearchableOrder };
 export type FeedDoc = { id: string; file_name: string; site_id: string | null; received_at: string; from_mail: boolean; extracted: InvoiceExtract };
-export type FeedMail = { attachmentId: string; filename: string; sent_at: string; from: string | null; subject: string | null; site_id: string | null; state: "queued" | "reading" | "failed"; message?: string | undefined };
+export type MailState = "queued" | "reading" | "failed" | "unread";
+export type FeedMail = { attachmentId: string; filename: string; sent_at: string; from: string | null; subject: string | null; site_id: string | null; state: MailState; message?: string | undefined };
+
+/**
+ * État d'une PJ de BL pas encore dans DDA. `attempt` = mémoire de session (une lecture par PJ) ;
+ * `autoEligible` = dans la fenêtre récente et sous le plafond de lecture automatique. Hors de ce cadre : « non lu », lisible au clic.
+ */
+export function pendingMailState(attempt: "reading" | "done" | { error: string } | undefined, autoEligible: boolean): MailState | "done" {
+  if (attempt === "done" || attempt === "reading") return attempt;
+  if (attempt) return "failed";
+  return autoEligible ? "queued" : "unread";
+}
+
+/** « Réceptionner » reste offert sur toute carte non lue ; bloqué seulement pour la PJ en cours de lecture ou pendant un import manuel. */
+export function canReceiveMail(state: MailState, manualImportRunning: boolean): boolean {
+  return state !== "reading" && !manualImportRunning;
+}
 export type FeedItem<O, D extends FeedDoc = FeedDoc, M extends FeedMail = FeedMail> =
   | (Base & { kind: "order"; order: O })
   | (Base & { kind: "doc"; doc: D })
   | (Base & { kind: "mail"; mail: M });
 
 /** Entrée du menu fournisseur pour les BL e-mail pas encore lus. */
-export const UNREAD_MAIL_SUPPLIER = { id: "mail:unread", name: "BL e-mail en cours de lecture" };
+export const UNREAD_MAIL_SUPPLIER = { id: "mail:unread", name: "BL e-mail non lus" };
 
 const fold = (v: string) => v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
@@ -42,8 +58,10 @@ export function docSearchable(d: FeedDoc, supplierName: string | null): Searchab
   return {
     requested_or_number: [x.or_number, ...(x.or_numbers ?? [])].filter(Boolean).join(" ") || null,
     supplier_order_ref: [x.order_reference, x.document_number, x.delivery_note_number, x.invoice_number, ...(x.ref_candidates ?? [])].filter(Boolean).join(" ") || null,
-    comment: [supplierName, x.supplier, d.file_name].filter(Boolean).join(" "),
+    comment: [supplierName, x.supplier, d.file_name, x.handwritten_notes].filter(Boolean).join(" "),
     plate: x.plate ?? null,
+    // Repères du document (customer_reference / free_reference…) : mêmes champs que pour le document source d'une commande.
+    inbox_documents: { extracted: x },
     part_order_lines: (x.lines ?? []).map((l) => ({ physical_reference: l.reference, designation: l.label })),
   };
 }

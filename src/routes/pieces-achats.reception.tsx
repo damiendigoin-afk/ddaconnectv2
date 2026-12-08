@@ -30,7 +30,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { OrderLinesCompact } from "@/components/parts/OrderLinesCompact";
 import { useBlMailAutoRead } from "@/components/parts/useBlMailAutoRead";
 import { useMailAttachmentActions } from "@/components/parts/useMailAttachmentActions";
-import { buildReceptionFeed, docMarker, docOrderLines, filterFeed } from "@/lib/reception-feed";
+import { buildReceptionFeed, canReceiveMail, docMarker, docOrderLines, filterFeed } from "@/lib/reception-feed";
 import { fetchReceptionDocs } from "@/lib/supplier-docs";
 import { formatWorkshopDateTime } from "@/lib/datetime";
 import { MultiOrderReception } from "@/components/parts/MultiOrderReception";
@@ -160,7 +160,8 @@ function PendingOrderList({ onPick, onDoc }: { onPick: (id: string) => void; onD
   const loaded = !!q.data && !!docs.data;
   const readError = [q, docs].map((x) => (x.isError ? (x.error instanceof Error ? x.error.message : "Lecture impossible.") : null)).find(Boolean) ?? auto.error;
   async function openMailDoc(p: (typeof auto.pending)[number]) {
-    const r = await mailAct.importAttachment(p.mail, p.attachment);
+    // Import explicite habituel, réservé via la mémoire de session : jamais en concurrence avec la lecture automatique de la même PJ.
+    const r = await auto.manual(p.attachment.id, () => mailAct.importAttachment(p.mail, p.attachment));
     const doc = r ? r.doc ?? (await getSupplierDoc(r.docId)) : null;
     if (doc) onDoc(doc);
   }
@@ -201,12 +202,12 @@ function PendingOrderList({ onPick, onDoc }: { onPick: (id: string) => void; onD
           const p = it.mail.source;
           return (
             <div key={it.key} data-testid="feed-bl-mail" className="rounded-xl border-2 border-dashed border-border bg-card p-3 text-sm">
-              <div className="flex justify-between gap-2"><b className="truncate">{it.mail.from ?? "E-mail"}</b><Badge tone={it.mail.state === "failed" ? "warn" : "muted"}>{it.mail.state === "failed" ? "BL à lire" : it.mail.state === "reading" ? "Lecture du BL…" : "BL en attente de lecture"}</Badge></div>
+              <div className="flex justify-between gap-2"><b className="truncate">{it.mail.from ?? "E-mail"}</b><Badge tone={it.mail.state === "failed" ? "warn" : "muted"}>{it.mail.state === "failed" ? "BL à lire" : it.mail.state === "reading" ? "Lecture du BL…" : it.mail.state === "queued" ? "BL en attente de lecture" : "BL non lu"}</Badge></div>
               <div className="text-xs text-muted-foreground">{siteName(it.mail.site_id)} · {it.mail.filename} · {formatWorkshopDateTime(it.mail.sent_at)}</div>
               {it.mail.state === "failed" ? <p className="mt-1 text-xs font-bold">{mailAct.failed[p.attachment.id] ?? it.mail.message}</p> : null}
               <div className="mt-2 flex flex-wrap gap-3 text-xs font-extrabold uppercase">
                 <button type="button" className="underline disabled:opacity-50" disabled={mailAct.previewing === p.attachment.id} onClick={() => void mailAct.preview(p.attachment)}>{mailAct.previewing === p.attachment.id ? "Ouverture…" : "Voir le PDF"}</button>
-                {it.mail.state === "failed" ? <button type="button" className="underline disabled:opacity-50" disabled={mailAct.importing !== null} onClick={() => void openMailDoc(p)}>{mailAct.importing === p.attachment.id ? "Lecture…" : "Réceptionner"}</button> : null}
+                <button type="button" className="underline disabled:opacity-50" disabled={!canReceiveMail(it.mail.state, mailAct.importing !== null)} onClick={() => void openMailDoc(p)}>{mailAct.importing === p.attachment.id ? "Lecture…" : "Réceptionner"}</button>
               </div>
             </div>
           );

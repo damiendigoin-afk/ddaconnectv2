@@ -357,11 +357,17 @@ export async function fetchSupplierMails(
   return out.slice(0, max);
 }
 
+/** BL déjà traité : réception validée / expédition rapprochée sur ce document, ou document rattaché à une réception. */
+export function receptionDocHandled(d: { id: string; linked_kind: string | null }, handledIds: Set<string>): boolean {
+  return handledIds.has(d.id) || d.linked_kind === "part_receipt";
+}
+
 export type ReceptionDoc = SupplierDoc & { received_at: string; from_mail: boolean };
 
 /**
- * BL en attente de réception du site (60 jours) : documents non traités, lus comme BL ou arrivés par un mail de BL,
- * sans réception validée ni expédition déjà rapprochée à une commande (la carte commande les porte alors). Lecture seule.
+ * BL en attente de réception du site (60 jours) : documents « non traité » ou « à vérifier », lus comme BL ou arrivés
+ * par un mail de BL, tant qu'aucune réception validée ne les porte (ni rattachement à une réception, ni expédition déjà
+ * rapprochée à une commande : la carte commande les porte alors). Le statut seul ne fait jamais disparaître un BL. Lecture seule.
  */
 export async function fetchReceptionDocs(siteId: string | null): Promise<ReceptionDoc[]> {
   const since = new Date(Date.now() - 60 * 86400000).toISOString();
@@ -369,10 +375,10 @@ export async function fetchReceptionDocs(siteId: string | null): Promise<Recepti
     .from("inbox_documents")
     .select("id,file_name,storage_path,mime_type,status,note,plate,customer_name,linked_kind,linked_id,site_id,created_at,extracted,source_email_id")
     .eq("doc_type", SUPPLIER_DOC_TYPE)
-    .eq("status", "non_traite")
+    .in("status", ["non_traite", "a_verifier"])
     .gte("created_at", since)
     .order("created_at", { ascending: false })
-    .limit(200);
+    .limit(500);
   if (siteId) q = q.eq("site_id", siteId);
   const { data, error } = await q;
   if (error) throw new Error(`Lecture des BL en attente impossible : ${error.message}`);
@@ -392,7 +398,7 @@ export async function fetchReceptionDocs(siteId: string | null): Promise<Recepti
   for (const r of ships.data ?? []) if (r.source_document_id) handled.add(r.source_document_id);
   for (const r of recs.data ?? []) if (r.source_document_id && r.status !== "cancelled") handled.add(r.source_document_id);
   const docs = rows
-    .filter((d) => !handled.has(d.id))
+    .filter((d) => !receptionDocHandled(d, handled))
     .map(({ source_email_id, ...d }) => {
       const mail = source_email_id ? mailById.get(source_email_id) : undefined;
       return { doc: { ...d, extracted: toExtract(d.extracted), received_at: mail?.sent_at ?? d.created_at, from_mail: !!source_email_id }, subject: mail?.subject ?? null };
@@ -423,8 +429,14 @@ export async function importEmailAttachment(opts: {
   /** Lecture automatique à l'affichage : fiche créée seulement si la lecture est exploitable, statut du mail inchangé. */
   auto?: boolean;
 }): Promise<{ doc: SupplierDoc | null; existing: string | null; warning?: string | null; error?: string }> {
-  const { data: dup } = await supabase.from("inbox_documents").select("id").eq("source_email_attachment_id", opts.attachment.id).maybeSingle();
-  if (dup) return { doc: null, existing: dup.id };
+  // Anti-doublon par pièce jointe : la vérification doit aboutir avant toute lecture (jamais d'analyse à l'aveugle).
+  const findExisting = async () => {
+    const { data, error } = await supabase.from("inbox_documents").select("id").eq("source_email_attachment_id", opts.attachment.id).maybeSingle();
+    if (error) throw new Error(`Vérification du doublon impossible : ${error.message}`);
+    return data?.id ?? null;
+  };
+  const dup = await findExisting();
+  if (dup) return { doc: null, existing: dup };
   const f = await opts.fetchFile(opts.attachment.id);
   if (!f.ok) return { doc: null, existing: null, error: f.message };
   const bytes = Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0));
@@ -433,15 +445,23 @@ export async function importEmailAttachment(opts: {
   if (opts.auto && !r.extracted.supplier && !(r.extracted.lines ?? []).length) {
     return { doc: null, existing: null, error: r.warning ?? "Lecture automatique incomplète." };
   }
-  const doc = await uploadSupplierDoc({
-    file: r.file,
-    extracted: r.extracted,
-    siteId: opts.siteId,
-    userId: opts.userId ?? null,
-    userName: opts.userName ?? null,
-    sourceEmailId: opts.mail.id,
-    sourceEmailAttachmentId: opts.attachment.id,
-  });
+  let doc: SupplierDoc;
+  try {
+    doc = await uploadSupplierDoc({
+      file: r.file,
+      extracted: r.extracted,
+      siteId: opts.siteId,
+      userId: opts.userId ?? null,
+      userName: opts.userName ?? null,
+      sourceEmailId: opts.mail.id,
+      sourceEmailAttachmentId: opts.attachment.id,
+    });
+  } catch (e) {
+    // Ouverture simultanée : l'index unique par pièce jointe a refusé la 2e fiche → on réutilise la fiche existante.
+    const raced = await findExisting().catch(() => null);
+    if (raced) return { doc: null, existing: raced };
+    throw e;
+  }
   const others = opts.mail.attachments.map((a) => (a.id === opts.attachment.id ? { ...a, imported_doc_id: doc.id } : a));
   if (!opts.auto && mailFullyImported(others)) {
     await supabase.from("emails").update({ triage_status: "traite" }).eq("id", opts.mail.id);
