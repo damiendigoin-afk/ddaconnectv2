@@ -150,7 +150,16 @@ export function detectSupplier(text: string, hints: SupplierHint[] = []): string
 
 /* ---------------------------- Achats (BL / facture) ------------------------ */
 
-type Line = { reference: string; label: string | null; quantity: number | null; unit_price: number | null; amount: number | null; isolated_number?: string | null; net_price?: number | null };
+type Line = { reference: string; label: string | null; quantity: number | null; unit_price: number | null; amount: number | null; isolated_number?: string | null; net_price?: number | null; gross_unit_price?: number | null; discount_pct?: number | null; vat_pct?: number | null; amount_ttc?: number | null };
+
+/**
+ * Référence constructeur de 10 caractères imprimée en deux fragments (« 208 A09670R ») : le bloc de tête
+ * de 3 chiffres appartient à la référence, jamais à la quantité. Recollée seulement pour 3 chiffres suivis
+ * d'un bloc de 7 caractères commençant par une lettre et contenant au moins 4 chiffres.
+ */
+export function isSplitRefHead(head: string | null | undefined, tail: string | null | undefined): boolean {
+  return /^\d{3}$/.test(head ?? "") && /^[A-Z][A-Z0-9]{6}$/i.test(tail ?? "") && ((tail ?? "").match(/\d/g)?.length ?? 0) >= 4;
+}
 
 const REF = String.raw`([A-Z0-9][A-Z0-9.\-/]{3,})`;
 const NOT_REF = /^(total|sous|tva|port|frais|remise|net|montant|page|date|facture|commande)$/i;
@@ -251,18 +260,25 @@ export function parseDiscountLines(text: string): Line[] {
  */
 export function parseDiscountVatLines(text: string): Line[] {
   const out: Line[] = [];
-  const num = String.raw`\d{1,6}(?:[.,]\d{2})`;
-  const re = new RegExp(String.raw`^(.*?)\s+(\d{1,3})\s+(${num})\s+(\d{1,2}(?:[.,]\d{1,2})?)\s*%\s+(${num})\s+(\d{1,2}(?:[.,]\d{1,2})?)\s*%?\s+(${num})\s*(?:€|EUR)?\s*$`, "i");
+  // Montants français : « 1378,79 » ou « 1 378,79 » ; le signe « % » de la remise est facultatif (BL Faurie : « 31,00 »).
+  // Les deux égalités arithmétiques ci-dessous restent obligatoires : aucune ligne n'est retenue sur la seule forme.
+  const plain = String.raw`\d{1,6}[.,]\d{2}`;
+  const spaced = String.raw`\d{1,3}(?: \d{3})+[.,]\d{2}|${plain}`;
+  const build = (num: string) => new RegExp(String.raw`^(.*?)\s+(\d{1,3})\s+(${num})\s+(\d{1,2}(?:[.,]\d{1,2})?)\s*%?\s+(${num})\s+(\d{1,2}(?:[.,]\d{1,2})?)\s*%?\s+(${num})\s*(?:€|EUR)?\s*$`, "i");
+  const res = [build(spaced), build(plain)];
   for (const raw of cleanText(text).split("\n")) {
     const line = raw.replace(/[|\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
-    const m = re.exec(line);
-    if (!m) continue;
-    const qty = Number(m[2]), gross = money(m[3]), pct = Number(m[4]!.replace(",", ".")), net = money(m[5]), vat = Number(m[6]!.replace(",", ".")), ttc = money(m[7]);
-    if (!qty || gross == null || net == null || ttc == null || !(pct >= 0 && pct < 90) || !(vat > 0 && vat <= 25)) continue;
-    if (Math.abs(gross * qty * (1 - pct / 100) - net) > 0.03 || Math.abs(net * (1 + vat / 100) - ttc) > 0.03) continue;
-    const split = splitRefLabel(m[1]!);
-    if (!split) continue;
-    out.push({ reference: split.reference, label: split.label, quantity: qty, unit_price: Math.round((net / qty) * 100) / 100, amount: net });
+    for (const re of res) {
+      const m = re.exec(line);
+      if (!m) continue;
+      const qty = Number(m[2]), gross = money(m[3]), pct = Number(m[4]!.replace(",", ".")), net = money(m[5]), vat = Number(m[6]!.replace(",", ".")), ttc = money(m[7]);
+      if (!qty || gross == null || net == null || ttc == null || !(pct >= 0 && pct < 90) || !(vat > 0 && vat <= 25)) continue;
+      if (Math.abs(gross * qty * (1 - pct / 100) - net) > 0.03 || Math.abs(net * (1 + vat / 100) - ttc) > 0.03) continue;
+      const split = splitRefLabel(m[1]!);
+      if (!split) continue;
+      out.push({ reference: split.reference, label: split.label, quantity: qty, unit_price: Math.round((net / qty) * 100) / 100, amount: net, gross_unit_price: gross, discount_pct: pct, vat_pct: vat, amount_ttc: ttc });
+      break;
+    }
   }
   return out;
 }
@@ -284,7 +300,9 @@ export function splitRefLabel(zone: string): { reference: string; label: string 
       else { ref = d; rest = tail; }
     } else if (/^[A-Z0-9][A-Z0-9.\-/]{3,}$/i.test(t) && /\d{4,}/.test(t) && !/^\d{1,6}[.,]\d{2}$/.test(t)) ref = t;
     if (!ref) continue;
-    const label = [...toks.slice(0, i), ...(rest ? [rest] : []), ...toks.slice(i + 1)].join(" ").replace(/^[-:–\s]+/, "").trim();
+    const joined = !glued && isSplitRefHead(toks[i - 1], t);
+    if (joined) ref = toks[i - 1]! + ref;
+    const label = [...toks.slice(0, joined ? i - 1 : i), ...(rest ? [rest] : []), ...toks.slice(i + 1)].join(" ").replace(/^[-:–\s]+/, "").trim();
     if (!/[A-Za-zÀ-ÿ]{3}/.test(label)) continue;
     return { reference: ref.replace(/[.\-/]/g, "").toUpperCase(), label };
   }
@@ -358,6 +376,15 @@ export function parseItemLinesTolerant(text: string): Line[] {
     const line = raw.replace(/[|;\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
     if (line.length < 8 || TOLERANT_SKIP.test(line)) continue;
     const moneys = [...line.matchAll(/(?<![\w.,])(\d{1,6}(?:[ .]\d{3})*[.,]\d{2})(?![\d])/g)].map((m) => ({ v: money(m[1]), i: m.index ?? 0 }));
+    // « 1 951,37 … 951,37 » : quantité 1 puis PU 951,37, jamais « 1 951,37 € » quand seul ce découpage
+    // vérifie quantité × PU = montant de ligne.
+    const head = /^(\d{1,3}) (\d{3}[.,]\d{2})/.exec(line.slice(moneys[0]?.i ?? line.length));
+    if (head && moneys.length > 1) {
+      const n = Number(head[1]), unit = money(head[2]), lastV = moneys.at(-1)!.v, joinedV = moneys[0]!.v;
+      if (n > 0 && unit != null && lastV != null && joinedV != null && Math.abs(n * unit - lastV) <= 0.02 && joinedV - lastV > 0.02) {
+        moneys[0] = { v: unit, i: moneys[0]!.i + head[1]!.length + 1 };
+      }
+    }
     const labeledQty = /(?:qt[ée]|quantit[ée])\s*:?\s*(\d{1,3})\b|\bx\s?(\d{1,3})\b/i.exec(line);
     if (!moneys.length && !labeledQty) continue;
     const tokens = line.split(/[\s;|\t]+/);
@@ -368,8 +395,10 @@ export function parseItemLinesTolerant(text: string): Line[] {
         && !findFrenchPlate(v) && !/^\d{1,3}$/.test(v) && !/%$/.test(v);
     });
     if (!refTok) continue;
-    const reference = refTok.replace(/[:,;]+$/, "").toUpperCase();
+    let reference = refTok.replace(/[:,;]+$/, "").toUpperCase();
     const refAt = line.indexOf(refTok);
+    const refHead = tokens[tokens.indexOf(refTok) - 1] ?? null;
+    const splitHead = isSplitRefHead(refHead, reference) && tokens.indexOf(refTok) === 1;
     const firstMoneyAt = moneys[0]?.i ?? line.length;
     const clean = (s: string) => s
       .replace(/(?:qt[ée]|quantit[ée])\s*:?\s*\d{1,3}|\bx\s?\d{1,3}\b/gi, " ")
@@ -388,8 +417,16 @@ export function parseItemLinesTolerant(text: string): Line[] {
     const leadInt = /^\d{1,3}$/.test(tokens[0] ?? "") && tokens[0] !== refTok ? tokens[0]! : null;
     // Quantité après le prix (« 13,72 € HT 1 »).
     const afterPrice = /(?:€|EUR)?\s*(?:H\.?T\.?)?\s+(\d{1,3})\s*$/i.exec(line.slice(moneys.at(-1)?.i ?? line.length).replace(/^\d[\d .]*[.,]\d{2}/, ""));
-    const quantity = qtyOf(labeledQty?.[1] ?? labeledQty?.[2] ?? tailInt ?? leadInt ?? afterPrice?.[1] ?? "1") ?? 1;
+    let quantity = qtyOf(labeledQty?.[1] ?? labeledQty?.[2] ?? tailInt ?? leadInt ?? afterPrice?.[1] ?? "1") ?? 1;
     const unit = moneys[0]?.v ?? null;
+    if (splitHead) {
+      // Bloc de tête de la référence : recollé si la quantité est lue ailleurs, ou si seul « quantité 1 »
+      // vérifie PU = montant de ligne. Sinon l'entier de tête reste la quantité (présentation « Qté Réf … »).
+      const qtyElsewhere = !!(labeledQty || tailInt || afterPrice);
+      const lastV = moneys.length > 1 ? moneys.at(-1)!.v : null;
+      const onlyOneFits = !qtyElsewhere && unit != null && lastV != null && Math.abs(unit - lastV) <= 0.02 && Math.abs(unit * quantity - lastV) > 0.02;
+      if (qtyElsewhere || onlyOneFits) { reference = `${refHead}${reference}`; if (onlyOneFits) quantity = 1; }
+    }
     const amount = moneys.length > 1 ? moneys.at(-1)!.v : unit != null ? Math.round(unit * quantity * 100) / 100 : null;
     out.push({ reference, label: labelZone.replace(/^[-:–\s]+/, "") || null, quantity, unit_price: unit, amount });
   }
@@ -483,7 +520,11 @@ function parseItemLinesStrict(text: string): Line[] {
         const unit = nums[0] ?? null;
         // Montant HT de ligne = PU × qté quand il figure parmi les colonnes ; sinon dernier montant.
         const ht = nums.find((n, i) => i > 0 && unit != null && Math.abs(n - unit * qty) < 0.02) ?? (nums.length > 1 ? nums.at(-1)! : unit != null ? Math.round(unit * qty * 100) / 100 : null);
-        last = { reference: q[2]!.toUpperCase(), label: q[3]!.trim() || null, quantity: qty, unit_price: unit, amount: ht };
+        // « 208 A09670R … 951,37 951,37 » : l'entier de tête est le début de la référence quand seul « quantité 1 » vérifie PU = montant.
+        const headIsRef = isSplitRefHead(q[1], q[2]) && unit != null && nums.length > 1 && Math.abs(nums.at(-1)! - unit) <= 0.02 && !nums.some((n, i) => i > 0 && Math.abs(n - unit * qty) < 0.02);
+        last = headIsRef
+          ? { reference: `${q[1]}${q[2]}`.toUpperCase(), label: q[3]!.trim() || null, quantity: 1, unit_price: unit, amount: nums.at(-1)! }
+          : { reference: q[2]!.toUpperCase(), label: q[3]!.trim() || null, quantity: qty, unit_price: unit, amount: ht };
         out.push(last);
         continue;
       }

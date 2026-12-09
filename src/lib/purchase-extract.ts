@@ -49,7 +49,8 @@ const close = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.02, Math.a
  * PA unitaire attendu : le montant net de ligne (÷ quantité) prime sur un « prix client / public ».
  * Si la somme des montants nets est cohérente avec le total HT, elle fait foi.
  */
-type NormLine = InvoiceLine & { client_price?: number | null; isolated_number?: string | null; _info?: boolean };
+type NormLine = InvoiceLine & { client_price?: number | null; isolated_number?: string | null; _info?: boolean; _alert?: string };
+const fr = (n: number) => n.toFixed(2).replace(".", ",");
 
 /**
  * Dossier atelier imprimé seul sous la désignation (BL Renault/Faurie…) : retenu seulement
@@ -84,6 +85,10 @@ function normLine(l: Raw): NormLine {
   const clientPrice = num(l.client_price ?? l.public_price ?? l.list_price);
   let unit = num(l.unit_price ?? l.price ?? l["prix_unitaire"] ?? l["pu"] ?? l.expected_unit_cost_ht);
   const q = quantity && quantity > 0 ? quantity : 1;
+  // Prix lu × quantité sans rapport possible avec le montant de ligne (remise > 90 % ou montant supérieur
+  // au prix lu) : le PA recalculé ci-dessous n'est pas fiable ; la ligne est signalée, jamais validée en silence.
+  const implausible = unitNet == null && unit != null && unit > 0 && amount != null && amount > 0 && !close(unit * q, amount)
+    && (amount < unit * q * 0.1 || amount > unit * q * 1.005);
   if (unitNet != null) unit = unitNet;
   else if (amount != null && (unit == null || !close(unit * q, amount))) unit = Math.round((amount / q) * 100) / 100;
   if (unit != null && clientPrice != null && close(unit, clientPrice) && amount != null && !close(clientPrice * q, amount)) {
@@ -103,6 +108,7 @@ function normLine(l: Raw): NormLine {
     delay: pick(l, ["delay", "delivery", "delivery_info", "availability"]),
     isolated_number: str(l["isolated_number"]),
     client_price: clientPrice,
+    ...(implausible ? { _alert: `quantité ${q} × prix lu ${fr(num(l.unit_price ?? l.price ?? l["prix_unitaire"] ?? l["pu"] ?? l.expected_unit_cost_ht) ?? 0)} incompatible avec le montant ${fr(amount ?? 0)} : quantité, référence et prix à vérifier` } : {}),
   };
   const kind = classifyLineKind({ ...base, line_kind: str(l["line_kind"]) });
   return { ...base, line_kind: kind === "fee" ? "fee" : "part", ...(kind === "info" ? { _info: true } : {}), ...(variant ? { variant_code: variant } : {}) };
@@ -188,10 +194,14 @@ export function normalizePurchaseExtract(input: unknown): InvoiceExtract {
   const orNumbers = [...new Set([orNumber, ...(Array.isArray(o["or_numbers"]) ? (o["or_numbers"] as unknown[]).map((v) => digits(str(v))) : [])]
     .filter((v): v is string => !!v && /^\d{5,6}$/.test(v) && !notOr.has(v) && (v === orNumber || !embedded(v))))].slice(0, 8);
   if (!orNumber && orNumbers.length) orNumber = orNumbers[0]!;
-  const outLines = lines.map(({ client_price: _c, isolated_number: _i, _info: _f, ...l }) => l);
+  const lineAlerts = lines.flatMap((l, i) => (l._alert ? [{ i, text: `Ligne ${i + 1}${l.reference ? ` (${l.reference})` : ""} : ${l._alert}` }] : []));
+  const outLines = lines.map(({ client_price: _c, isolated_number: _i, _info: _f, _alert: _a, ...l }) => l);
   const check = validatePurchase({ lines: outLines, total_ht: totalHt, vat_amount: num(o.vat_amount), total_ttc: num(o.total_ttc), shipping_ht: num(o["shipping_ht"]) });
   const prevAlerts = Array.isArray(o["control_alerts"]) ? (o["control_alerts"] as unknown[]).map((v) => String(v)) : [];
-  const alerts = [...new Set([...prevAlerts, ...check.alerts])];
+  const alerts = [...new Set([...prevAlerts, ...lineAlerts.map((a) => a.text), ...check.alerts])];
+  // Lignes déjà signalées lors d'un passage précédent : le repère reste tant que le document compte autant de lignes.
+  const prevSuspect = prevAlerts.length && Array.isArray(o["suspect_lines"]) ? (o["suspect_lines"] as unknown[]).filter((v): v is number => typeof v === "number" && v >= 0 && v < outLines.length) : [];
+  const suspectLines = [...new Set([...prevSuspect, ...lineAlerts.map((a) => a.i), ...check.suspectLines])].sort((a, b) => a - b);
   const prov = o["read_provenance"] && typeof o["read_provenance"] === "object" ? (o["read_provenance"] as InvoiceExtract["read_provenance"]) : null;
   return {
     doc_kind: kind,
@@ -224,7 +234,7 @@ export function normalizePurchaseExtract(input: unknown): InvoiceExtract {
     ...(str(o["vehicle_label"]) ? { vehicle_label: str(o["vehicle_label"]) } : {}),
     ...(str(o["template"]) ? { template: str(o["template"]) } : {}),
     ...(alerts.length ? { control_alerts: alerts } : {}),
-    ...(check.suspectLines.length ? { suspect_lines: check.suspectLines } : {}),
+    ...(suspectLines.length ? { suspect_lines: suspectLines } : {}),
     ...(secondaryRefs.length ? { secondary_refs: secondaryRefs } : {}),
     ...(prov ? { read_provenance: prov } : {}),
   };

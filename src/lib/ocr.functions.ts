@@ -48,7 +48,7 @@ const PURCHASE_VISION_RULES = `LECTURE VISUELLE DES COLONNES (obligatoire) :
 - supplier = raison sociale imprimée en EN-TÊTE (souvent en haut à gauche, près du logo) ; supplier_info = adresse, CP, ville, site web, TVA intracom, SIRET de l'émetteur (en-tête ou pied de page).
 - delivery_note_number : numéro qui suit « (Duplicata de) bon de livraison n° X du JJ/MM/AAAA » ; document_date = la date de CE libellé.
   Une ligne du tableau « ** BL 123456 DU JJ/MM/AAAA ** » est une référence BL source : mets-la dans secondary_refs, JAMAIS dans delivery_note_number, et ce n'est JAMAIS une ligne article.
-- Pour chaque ligne article : reference (code pièce, sans espaces, distinct de la désignation : ne retire ni n'absorbe aucune lettre de la désignation), label, quantity (colonne Qté),
+- Pour chaque ligne article : reference (code pièce COMPLET tel qu'imprimé dans sa colonne, sans espaces, zéros et chiffres de tête compris — « 208A09670R » ou « 208 A09670R » se lit 208A09670R, jamais A09670R avec une quantité 208 —, distinct de la désignation : ne retire ni n'absorbe aucune lettre de la désignation), label, quantity (colonne Qté),
   gross_unit_price (tarif / prix brut HT unitaire si visible), discount_pct (remise %), amount (montant NET HT de la ligne), unit_price (= amount / quantity), vat_pct (taux TVA de la ligne), amount_ttc (si visible).
 - La colonne TVA (ex. 20) n'est JAMAIS la quantité. Ne concatène JAMAIS la remise et un montant (45,00 % puis 109,88 => discount_pct 45, amount 109.88).
 - total_ht, vat_amount, total_ttc : bloc des montants en bas (« Montant HT », « TVA », « Net à payer / TTC »), jamais le total hors remise.
