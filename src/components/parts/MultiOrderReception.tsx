@@ -11,7 +11,7 @@ import { dispatchDocLines, multiReceiptPayloads, multiShipmentPayloads, PRICE_GA
 const eur = (n: number) => `${n.toFixed(2).replace(".", ",")} €`;
 
 /** BL regroupant plusieurs commandes : répartition ligne par ligne, confirmation puis réception en une action. */
-export function MultiOrderReception({ doc, docId, blNumber, shippedOn, orders, onDone }: { doc: MoDoc & { supplier_id: string }; docId: string; blNumber: string | null; shippedOn?: string | null; orders: MoOrder[]; onDone: () => void }) {
+export function MultiOrderReception({ doc, docId, blNumber, shippedOn, orders, onDone, readWarning }: { readWarning?: string | null; doc: MoDoc & { supplier_id: string }; docId: string; blNumber: string | null; shippedOn?: string | null; orders: MoOrder[]; onDone: () => void }) {
   const { writeSite, actor } = usePartsCtx();
   const qc = useQueryClient();
   const [choices, setChoices] = useState<Record<number, string | "none">>({});
@@ -45,6 +45,7 @@ export function MultiOrderReception({ doc, docId, blNumber, shippedOn, orders, o
   }
 
   async function submit() {
+    if (readWarning && !window.confirm(readWarning)) return;
     if (!window.confirm("Confirmer que ces pièces sont PHYSIQUEMENT arrivées au garage ? Le stock sera mis à jour.")) return;
     if (!writeSite || busy) return;
     setBusy(true);

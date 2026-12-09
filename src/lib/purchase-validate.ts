@@ -111,6 +111,15 @@ export function reviewReasons(x: X & { invoice_number?: string | null; delivery_
   return out;
 }
 
+/**
+ * Confirmation ciblée avant une action métier (réception, commande) quand la lecture du document porte des
+ * lignes signalées : null si rien n'est signalé (BL valide ou sans prix => aucune question).
+ */
+export function readConfirmMessage(x: { control_alerts?: string[] | null; suspect_lines?: number[] | null } | null | undefined): string | null {
+  if (!x?.suspect_lines?.length || !x.control_alerts?.length) return null;
+  return `Lecture du document à vérifier :\n${x.control_alerts.slice(0, 6).map((a) => `• ${a}`).join("\n")}\n\nAvez-vous contrôlé sur le document les références, quantités et prix saisis ?`;
+}
+
 const blank = (v: unknown) => v == null || v === "" || (Array.isArray(v) && !v.length);
 
 /**
@@ -153,7 +162,8 @@ export function needsLinesRecheck(x: X & { control_alerts?: string[] }, visionFa
 export function pickRecheck<T extends X & { control_alerts?: string[]; suspect_lines?: number[] }>(first: T, recheck: X | null): { value: T; used: boolean } {
   if (!recheck || !(recheck.lines ?? []).length || recheck.total_ht == null) return { value: first, used: false };
   const c = validatePurchase(recheck);
-  if (!c.ok) return { value: first, used: false };
+  // Une relecture qui porte elle-même une alerte de ligne n'est jamais retenue : elle effacerait l'alerte initiale.
+  if (!c.ok || (recheck as { control_alerts?: string[] }).control_alerts?.length) return { value: first, used: false };
   const { control_alerts: _a, suspect_lines: _s, ...rest } = first;
   return {
     value: { ...rest, lines: recheck.lines, total_ht: recheck.total_ht ?? first.total_ht, vat_amount: recheck.vat_amount ?? first.vat_amount, total_ttc: recheck.total_ttc ?? first.total_ttc } as T,

@@ -41,6 +41,17 @@ export function pampAfterCostCorrection(
 }
 
 /** Clé stable d'une ligne de facture : même document + même rang + même référence = même ligne. */
+/**
+ * PA net HT unitaire d'une ligne de facture lue. Le contrat de lecture donne unit_price = montant net ÷ quantité :
+ * la remise n'est donc réappliquée que sur un prix manifestement brut (aucun montant de ligne ni tarif brut lus).
+ */
+export function invoiceLineNetUnit(l: { quantity?: number | null; unit_price?: number | null; amount?: number | null; discount_pct?: number | null; gross_unit_price?: number | null }): number | null {
+  const qty = l.quantity != null ? Number(l.quantity) : null;
+  if (qty && qty > 0 && l.amount != null) return Number(l.amount) / qty;
+  if (l.unit_price == null) return null;
+  return l.gross_unit_price != null ? Number(l.unit_price) : Number(l.unit_price) * (1 - Number(l.discount_pct ?? 0) / 100);
+}
+
 export function supplierLineKey(index: number, reference: string | null): string {
   return `${index}|${reference ? normalizeRef(reference) : "-"}`;
 }

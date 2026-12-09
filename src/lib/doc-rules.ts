@@ -169,6 +169,12 @@ function qtyOf(s: string): number | null {
   return q != null && q > 0 && q <= 999 ? q : null;
 }
 
+/** « Réf : 208 A09670R » : recolle le bloc de tête d'une référence imprimée en deux fragments. */
+function joinBlockRef(row: string): string {
+  const m = /^(r[ée]f\.?\s*:\s*)(\d{3})\s+([A-Z][A-Z0-9]{6})(?![A-Z0-9])/i.exec(row);
+  return m && isSplitRefHead(m[2], m[3]) ? `${m[1]}${m[2]}${m[3]}${row.slice(m[0].length)}` : row;
+}
+
 const BLOCK_META = /^(?:stock|entrep[oô]t|qt[ée]|quantit[ée]|prix|mode de livraison|livraison|en cours|disponib|informations?|command[ée] par|n[°o]\s*client|distributeur|compte de facturation|total)\b/i;
 
 /**
@@ -177,7 +183,7 @@ const BLOCK_META = /^(?:stock|entrep[oô]t|qt[ée]|quantit[ée]|prix|mode de liv
  * Un « Prix client … HT » explicite prime toujours sur les montants TTC ou de livraison.
  */
 export function parseItemBlocks(text: string): Line[] {
-  const rows = cleanText(text).split("\n");
+  const rows = cleanText(text).split("\n").map(joinBlockRef);
   const starts: number[] = [];
   for (let i = 0; i < rows.length; i += 1) if (/^r[ée]f\.?\s*:\s*[A-Z0-9]/i.test(rows[i] ?? "")) starts.push(i);
   const out: Line[] = [];
@@ -718,7 +724,7 @@ export function renaultOrderDetailRules(raw: string): Fields | null {
   const anomalies: string[] = [];
   starts.forEach((start, n) => {
     const end = starts[n + 1] ?? (endAll > start ? endAll : rows.length);
-    const head = rows[start]!;
+    const head = joinBlockRef(rows[start]!);
     const reference = /^r[ée]f\.?\s*:\s*([A-Z0-9][A-Z0-9.\-/]{3,})/i.exec(head)?.[1]?.toUpperCase() ?? null;
     const block = rows.slice(start + 1, end);
     const joined = [head.replace(/^r[ée]f\.?\s*:\s*[A-Z0-9.\-/]+/i, ""), ...block].join("\n");

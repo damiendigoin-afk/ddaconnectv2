@@ -10,6 +10,7 @@ import { AppShell } from "@/components/AppShell";
 import { OrderRow } from "@/components/parts/OrderRow";
 import { DocDropZone } from "@/components/parts/DocDropZone";
 import { ActiveSiteNote, btnGhost, btnPrimary, inputCls, numOrNull, OrLink, PriceInput, OrPicker, SiteMismatchAlert, SupplierSelect, LogisticsBadge, usePartsCtx, useSuppliers } from "@/components/parts/PartsUi";
+import { readConfirmMessage } from "@/lib/purchase-validate";
 import { allocateToOr, createOrder, findSimilarOrder, findOrByNumber, findStockByRef, listOrders, openRegularization, type OrderLineInput, type OrLite, type StockRow } from "@/lib/parts";
 import { guessDocumentSite, matchSupplier, orderGaps, pendingReceptionOrders, requestedDossier, groupLinesByOr } from "@/lib/parts-site";
 import { docSiteText, readPurchaseDoc, type ReadDoc } from "@/lib/purchase-doc";
@@ -251,6 +252,8 @@ export function OrderForm({ doc, docSite, initialSupplier, onDone }: { doc: Read
   async function submit(confirmed = false) {
     if (!writeSite) return void toast.error("Choisissez le site actif dans la barre du haut.");
     if (submitting.current) return; // verrou synchrone anti-double-clic
+    const readWarning = confirmed || !doc ? null : readConfirmMessage(doc.extracted);
+    if (readWarning && !window.confirm(readWarning)) return;
     submitting.current = true;
     setBusy(true);
     try {

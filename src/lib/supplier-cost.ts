@@ -16,7 +16,7 @@ import {
   supplierLineKey,
   withinTolerance,
   type ReceiptCandidate,
-} from "@/lib/supplier-cost-rules";
+ invoiceLineNetUnit } from "@/lib/supplier-cost-rules";
 
 export type CostLine = {
   id: string;
@@ -126,14 +126,14 @@ export async function controlSupplierInvoiceCosts(doc: SupplierDoc, actor: Actor
   const siteId = doc.site_id;
   const ex = doc.extracted;
   const credit = isCreditDoc(ex.doc_kind, ex.total_ht);
-  const lines = (ex.lines ?? []).map((l, i) => ({ ...l, key: supplierLineKey(i, l.reference) }));
+  const lines = (ex.lines ?? []).map((l, i) => ({ ...l, key: supplierLineKey(i, l.reference), flagged: (ex.suspect_lines ?? []).includes(i) }));
   const existing = new Map((await fetchCostLines(doc.id)).map((c) => [c.line_key, c]));
   const cands = credit ? [] : await receiptCandidates(siteId, lines.map((l) => l.reference ?? ""));
   const res = { applied: 0, alerts: 0, unmatched: 0, credit: 0 };
 
   for (const l of lines) {
     const qty = l.quantity != null ? Number(l.quantity) : null;
-    const unit = l.unit_price != null ? Number(l.unit_price) * (1 - (Number(l.discount_pct ?? 0) / 100)) : qty && l.amount != null ? Number(l.amount) / qty : null;
+    const unit = invoiceLineNetUnit(l);
     const prev = existing.get(l.key);
     if (prev?.status === "ignored") continue;
     if (prev?.status === "applied" && prev.applied_cost != null && unit != null && Math.abs(Number(prev.applied_cost) - unit) < 0.00005) { res.applied++; continue; }
@@ -171,9 +171,10 @@ export async function controlSupplierInvoiceCosts(doc: SupplierDoc, actor: Actor
 
     const refCost = await referenceCost(rl);
     const gap = lineGapAbs(qty, unit, refCost);
-    const { data: row, error } = await supabase.from("supplier_cost_lines").upsert({ ...base, receipt_line_id: rl.id, article_id: rl.article_id, reference_cost: refCost, gap_abs: gap, status: withinTolerance(gap) ? "applied" : "price_alert" }, { onConflict: "document_id,line_key" }).select("id").single();
+    const { data: row, error } = await supabase.from("supplier_cost_lines").upsert({ ...base, receipt_line_id: rl.id, article_id: rl.article_id, reference_cost: refCost, gap_abs: gap, status: withinTolerance(gap) && !l.flagged ? "applied" : "price_alert" }, { onConflict: "document_id,line_key" }).select("id").single();
     if (error) throw error;
-    if (withinTolerance(gap)) {
+    // Ligne signalée à la lecture : jamais de coût appliqué automatiquement.
+    if (withinTolerance(gap) && !l.flagged) {
       await applyCost(row.id, rl, Math.round(unit * 10000) / 10000, doc.id, ex.invoice_date ?? null, actor);
       res.applied++;
     } else {

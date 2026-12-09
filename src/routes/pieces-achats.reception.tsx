@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
 import { DocDropZone } from "@/components/parts/DocDropZone";
 import { orderMarker } from "@/lib/receipt-lines";
-import { partLinesOnly } from "@/lib/purchase-validate";
+import { partLinesOnly, readConfirmMessage } from "@/lib/purchase-validate";
 import { ActiveSiteNote, Badge, btnGhost, btnPrimary, inputCls, numOrNull, OrPicker, SiteMismatchAlert, SupplierSelect, usePartsCtx, useSuppliers } from "@/components/parts/PartsUi";
 import { completeSimplifiedOrder, receiveAllShipped, recordShipment } from "@/lib/parts";
 import { filterBySupplier, hasPendingShipment, SHIPMENT_BANNER, shipmentQtyFromDoc, supplierFilterOptions, type ShipLine } from "@/lib/shipment-rules";
@@ -342,7 +342,7 @@ export function DocMatch({ doc, onOrder, onNoOrder, onCancel }: { doc: SupplierD
           <p className="text-xs text-muted-foreground">Sélectionnez ou créez la fiche fournisseur exacte (établissement) ci-dessus : aucun rapprochement n'est proposé tant que le fournisseur n'est pas certain.</p>
         </div>
       ) : showMulti && xm.supplier_id ? (
-        <MultiOrderReception doc={{ ...xm, supplier_id: xm.supplier_id }} docId={doc.id} blNumber={x.delivery_note_number ?? x.document_number ?? null} shippedOn={x.document_date ?? null} orders={(orders.data ?? []) as unknown as MoOrder[]} onDone={onCancel} />
+        <MultiOrderReception readWarning={readConfirmMessage(x)} doc={{ ...xm, supplier_id: xm.supplier_id }} docId={doc.id} blNumber={x.delivery_note_number ?? x.document_number ?? null} shippedOn={x.document_date ?? null} orders={(orders.data ?? []) as unknown as MoOrder[]} onDone={onCancel} />
       ) : sugg.hasExact ? (
         <div className="space-y-2">
           <p className="text-xs font-bold uppercase text-muted-foreground">Correspondance certaine</p>
@@ -608,6 +608,8 @@ function ReceiptForm({ mode, initialOrder, doc, onDone }: { mode: "order" | "phy
     if (!site) return void toast.error("Choisissez le site actif dans la barre du haut.");
     if (!lines.some((l) => l.qty_received > 0)) return void toast.error(doc && orderId ? "Aucune quantité « Reçue maintenant ». Si les pièces ne sont pas encore arrivées, enregistrez l'expédition." : "Saisissez la quantité reçue maintenant.");
     const over = lines.filter((l) => isOverReceipt(l.qty_expected, l.qty_received));
+    const readWarning = doc ? readConfirmMessage(x) : null;
+    if (readWarning && !window.confirm(readWarning)) return;
     if (over.length && !window.confirm(`Sur-réception : ${over.map((l) => `${l.physical_reference} attendu ${l.qty_expected} / reçu ${l.qty_received}`).join(", ")}. Confirmer les quantités réellement reçues ?`)) return;
     setBusy(true);
     try {

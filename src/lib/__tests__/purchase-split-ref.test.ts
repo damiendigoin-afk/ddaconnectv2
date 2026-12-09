@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { isSplitRefHead, parseDiscountVatLines, parseItemLines, parseItemLinesTolerant, purchaseRules } from "@/lib/doc-rules";
 import { normalizePurchaseExtract } from "@/lib/purchase-extract";
+import { pickRecheck, readConfirmMessage } from "@/lib/purchase-validate";
+import { invoiceLineNetUnit } from "@/lib/supplier-cost-rules";
 
 /** Lignes synthétiques reprenant la mise en page réelle Faurie / Renault (BL 250464, commande 48515313). */
 const BL = (ref: string, gross = "1378,79", ttc = "1141,64", pct = "31,00") => [
@@ -104,5 +106,34 @@ describe("Garde-fou : ligne manifestement incohérente signalée", () => {
     expect((x.lines ?? []).map((l) => [l.reference, l.quantity, l.unit_price])).toEqual([["208A09670R", 1, null], ["0986452041", 4, null]]);
     expect(x.control_alerts).toBeUndefined();
     expect(x.suspect_lines).toBeUndefined();
+  });
+});
+
+describe("Autres points d'entrée : même règle", () => {
+  it("blocs « Réf : » : référence en deux fragments recollée", () => {
+    const [l] = parseItemLines(["Réf : 208 A09670R", "POT CATALYTIQUE PRIMAIRE", "Qté : 1", "Prix net HT : 951,37 €"].join("\n"));
+    expect(l).toMatchObject({ reference: "208A09670R", label: "POT CATALYTIQUE PRIMAIRE", quantity: 1, unit_price: 951.37 });
+  });
+  it("une relecture portant une alerte de ligne n'efface jamais l'alerte initiale", () => {
+    const bad = { total_ht: 951.37, lines: [{ reference: "A09670R", label: "POT", quantity: 208, unit_price: 1951.37, amount: 951.37 }] };
+    const first = normalizePurchaseExtract(bad);
+    const picked = pickRecheck(first, normalizePurchaseExtract({ ...first, ...bad, control_alerts: [] }));
+    expect(picked.used).toBe(false);
+    expect(picked.value.control_alerts?.length).toBe(1);
+    const good = pickRecheck(first, normalizePurchaseExtract({ ...first, total_ht: 951.37, lines: [{ reference: "208A09670R", label: "POT", quantity: 1, unit_price: 951.37, amount: 951.37 }], control_alerts: [] }));
+    expect(good.used).toBe(true);
+    expect(normalizePurchaseExtract(good.value).control_alerts).toBeUndefined();
+  });
+  it("confirmation demandée seulement si une ligne est signalée", () => {
+    expect(readConfirmMessage({})).toBeNull();
+    expect(readConfirmMessage({ control_alerts: ["Total HT non lu alors que TVA / TTC sont présents"] })).toBeNull();
+    expect(readConfirmMessage({ control_alerts: ["Ligne 1 (A09670R) : x"], suspect_lines: [0] })).toContain("Ligne 1 (A09670R)");
+  });
+  it("coût facture : la remise n'est jamais appliquée deux fois sur un PA déjà net", () => {
+    expect(invoiceLineNetUnit({ quantity: 1, unit_price: 951.37, amount: 951.37, discount_pct: 31, gross_unit_price: 1378.79 })).toBeCloseTo(951.37, 2);
+    expect(invoiceLineNetUnit({ quantity: 2, unit_price: 48.15, amount: 96.3, discount_pct: 42 })).toBeCloseTo(48.15, 2);
+    expect(invoiceLineNetUnit({ quantity: 1, unit_price: 951.37, discount_pct: 31, gross_unit_price: 1378.79 })).toBeCloseTo(951.37, 2);
+    expect(invoiceLineNetUnit({ quantity: 1, unit_price: 100, discount_pct: 10 })).toBeCloseTo(90, 2);
+    expect(invoiceLineNetUnit({ quantity: 3 })).toBeNull();
   });
 });
