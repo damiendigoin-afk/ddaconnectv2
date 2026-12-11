@@ -17,7 +17,8 @@ import { TechnicalControlCard } from "@/components/TechnicalControlCard";
 import { TireLabelCard } from "@/components/TireLabelCard";
 import { TirePressureLeaveDialog } from "@/components/TirePressureLeaveDialog";
 import { TourTireCapture } from "@/components/TourTireCapture";
-import { TourTiresAnalysis, type TourTiresRun } from "@/components/TourTiresAnalysis";
+import { TourTiresAnalysis, type TourTiresManual, type TourTiresRun } from "@/components/TourTiresAnalysis";
+import { buildManualTirePatch } from "@/lib/tour-tire-manual";
 import { useServerFn } from "@tanstack/react-start";
 import { analyzeTourTires } from "@/lib/tour-tire-analysis.functions";
 import { legacyTireAnalysis, TOUR_TIRE_KEYS, type TourTireKey } from "@/lib/tour-tire-analysis";
@@ -509,14 +510,15 @@ function Guided(props: SharedProps) {
   }
 
   // Analyse groupée : persistance des résultats IA par roue, puis retour à l'écran de correction.
-  async function runTourTires(force: boolean): Promise<TourTiresRun> {
-    const r = await analyzeTires({ data: { inspectionId: props.tourId, siteId: isGroup ? null : activeSite || null, force } });
-    if (!r.ok || !r.results) return { ok: false, error: r.error || "Analyse IA impossible." };
+  async function runTourTires(force: boolean, opts?: { fallback: true }): Promise<TourTiresRun> {
+    const r = await analyzeTires({ data: { inspectionId: props.tourId, siteId: isGroup ? null : activeSite || null, force, fallback: opts?.fallback === true } });
+    if (!r.ok || !r.results) return { ok: false, error: r.error || "Analyse IA impossible.", reason: r.reason ?? "other", fallbackLabel: r.fallbackLabel ?? null };
     const results = r.results as Record<TourTireKey, TireStepResult>;
     for (const key of TOUR_TIRE_KEYS) {
       const point = (points.data ?? []).find((p) => p.point_key === key);
       if (!point) throw new Error("Point pneu manquant. Revenez au tour puis réessayez ; les photos sont conservées.");
       const legacy = legacyTireAnalysis(results[key]);
+      if (r.model) legacy.ai.model_used = r.model;
       try {
         await updateTourTireAnalysis(point.id, (current) => ({
           tire_analysis: mergeTourTireAnalysis(current, { ...legacy, globalModel: r.model, globalMetrics: r.metrics }),
@@ -547,6 +549,46 @@ function Guided(props: SharedProps) {
     }
     await finish();
   }
+
+  // Contrôle manuel après échec de l'analyse : photos existantes relues, aucune analyse, aucune écriture au chargement.
+  const manualTires: TourTiresManual = {
+    load: async () => {
+      const { data: fresh, error } = await points.refetch();
+      if (error || !fresh) throw new Error("Pneus non chargés");
+      const tirePoints = fresh.filter((p) => (TOUR_TIRE_KEYS as readonly string[]).includes(p.point_key));
+      const { data: media, error: me } = await supabase
+        .from("media")
+        .select("inspection_point_id, storage_path, label, created_at")
+        .eq("inspection_id", props.tourId)
+        .in("inspection_point_id", tirePoints.map((p) => p.id))
+        .order("created_at", { ascending: true });
+      if (me) throw new Error(me.message);
+      const photos: Awaited<ReturnType<TourTiresManual["load"]>>["photos"] = {};
+      for (const p of tirePoints) {
+        const list: { label: string; url: string }[] = [];
+        for (const m of (media ?? []).filter((x) => x.inspection_point_id === p.id && x.storage_path)) {
+          const { data: signed } = await supabase.storage.from("dda-media").createSignedUrl(m.storage_path!, 900);
+          if (signed?.signedUrl) list.push({ label: m.label ?? "Photo", url: signed.signedUrl });
+        }
+        photos[p.point_key as TourTireKey] = list;
+      }
+      return { photos, points: tirePoints as unknown as (TirePointLike & { comment?: string | null })[] };
+    },
+    onValidate: async (entries, reason) => {
+      if (!user) throw new Error("Session expirée. Reconnectez-vous : votre saisie est conservée.");
+      const fresh = (await points.refetch()).data ?? [];
+      const now = new Date();
+      for (const key of TOUR_TIRE_KEYS) {
+        const point = fresh.find((p) => p.point_key === key);
+        if (!point) throw new Error("Point pneu manquant. Revenez au tour puis réessayez ; votre saisie est conservée.");
+        const patch = buildManualTirePatch(entries[key], { actor: { id: user.id, name: displayName || null }, reason, now });
+        // mergeTourTireAnalysis relit la roue : la réponse « pression » et les références déjà enregistrées sont conservées.
+        await updateTourTireAnalysis(point.id, (current) => ({ ...patch, tire_analysis: mergeTourTireAnalysis(current, patch.tire_analysis) }));
+      }
+      await points.refetch();
+      await finish();
+    },
+  };
 
   // Correction après clôture : préchargement des statuts/résultats ET photos existants, sans IA.
   async function openTiresEdit() {
@@ -631,7 +673,7 @@ function Guided(props: SharedProps) {
   }
 
   if (analysisOpen) {
-    return <TourTiresAnalysis plate={props.plate} tourId={props.tourId} run={runTourTires} onValidate={validateTiresAndFinish} onBack={() => setAnalysisOpen(false)} />;
+    return <TourTiresAnalysis plate={props.plate} tourId={props.tourId} run={runTourTires} onValidate={validateTiresAndFinish} onBack={() => setAnalysisOpen(false)} manual={manualTires} />;
   }
 
   if (showSummary) {

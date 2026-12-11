@@ -9,15 +9,32 @@ import { TireTreadOverlay } from "@/components/TireTreadOverlay";
 import { estimatedAnalysisProgress, replacementRecommendation, TOUR_TIRE_KEYS, type TourTireKey } from "@/lib/tour-tire-analysis";
 import { EXPERIMENTAL_DEPTH_NOTICE, zoneLabels, type TireStepResult } from "@/lib/tire-step";
 import { autoStatusFromResult, TIRE_STATUS_LABEL, type TireEditState, type TireStatus } from "@/lib/tour-tire-correction";
+import {
+  emptyManualTire, preloadManualTires, readManualDraft, TOUR_TIRE_FAILURE_TITLE, TOUR_TIRE_SHORT, validateManualTires, writeManualDraft,
+  type ManualTireEntries, type ManualTireEntry, type ManualTireIssue, type TourTireFailureReason,
+} from "@/lib/tour-tire-manual";
 
 export type TourTiresRun =
   | { ok: true; results: Record<TourTireKey, TireStepResult>; proof?: Partial<Record<TourTireKey, { mainPhotoUrl?: string | null }>> }
-  | { ok: false; error: string };
+  | { ok: false; error: string; reason?: TourTireFailureReason | null; fallbackLabel?: string | null };
+
+export type TourTiresManualPhoto = { label: string; url: string };
+export type TourTiresManual = {
+  /** Photos déjà prises et roues enregistrées ; aucun appel d'analyse. */
+  load: () => Promise<{
+    photos: Partial<Record<TourTireKey, TourTiresManualPhoto[]>>;
+    points: { point_key: string; status: string; comment?: string | null; tire_analysis?: unknown }[];
+  }>;
+  /** Enregistre les statuts/mesures saisis puis lance la clôture habituelle. */
+  onValidate: (entries: ManualTireEntries, reason: TourTireFailureReason | null) => Promise<void>;
+};
 
 type Props = {
   plate: string;
   tourId: string;
-  run: (force: boolean) => Promise<TourTiresRun>;
+  run: (force: boolean, opts?: { fallback: true }) => Promise<TourTiresRun>;
+  /** Contrôle manuel proposé dès que l'analyse automatique échoue. */
+  manual?: TourTiresManual;
   onValidate: (results: Partial<Record<TourTireKey, TireStepResult>>) => Promise<void>;
   onBack: () => void;
   /** Mode édition (tour clôturé) : données enregistrées préchargées, AUCUN appel IA automatique. */
@@ -34,8 +51,10 @@ export function TourTiresAnalysis(props: Props) {
   return props.edit ? <TourTiresEdit {...props} edit={props.edit} /> : <TourTiresInitial {...props} />;
 }
 
-function TourTiresInitial({ plate, tourId, run, onValidate, onBack }: Props) {
-  const [state, setState] = useState<"running" | "review" | "error">("running");
+function TourTiresInitial({ plate, tourId, run, onValidate, onBack, manual }: Props) {
+  const [state, setState] = useState<"running" | "review" | "error" | "manual">("running");
+  const [reason, setReason] = useState<TourTireFailureReason | null>(null);
+  const [fallbackLabel, setFallbackLabel] = useState<string | null>(null);
   const [progress, setProgress] = useState(4);
   const [error, setError] = useState("");
   const [results, setResults] = useState<Partial<Record<TourTireKey, TireStepResult>>>({});
@@ -43,18 +62,18 @@ function TourTiresInitial({ plate, tourId, run, onValidate, onBack }: Props) {
   const inFlight = useRef(false);
   const started = useRef(false);
 
-  async function launch(force: boolean) {
+  async function launch(force: boolean, fallback = false) {
     if (inFlight.current) return;
     inFlight.current = true;
-    setState("running"); setError(""); setProgress(4);
+    setState("running"); setError(""); setProgress(4); setReason(null); setFallbackLabel(null);
     const t0 = Date.now();
     const timer = window.setInterval(() => setProgress(estimatedAnalysisProgress(Date.now() - t0)), 350);
     try {
-      const r = await run(force);
-      if (!r.ok) { setError(r.error || "Analyse IA impossible."); setState("error"); return; }
+      const r = fallback ? await run(false, { fallback: true }) : await run(force);
+      if (!r.ok) { setError(r.error || "Analyse IA impossible."); setReason(r.reason ?? "other"); setFallbackLabel(r.fallbackLabel ?? null); setState("error"); return; }
       setResults(r.results); setProof(r.proof ?? {}); setProgress(100); setState("review");
     } catch (e) {
-      setError(tourTireAnalysisError(e)); setState("error");
+      setError(tourTireAnalysisError(e)); setReason("unavailable"); setState("error");
     } finally { window.clearInterval(timer); inFlight.current = false; }
   }
 
@@ -90,11 +109,29 @@ function TourTiresInitial({ plate, tourId, run, onValidate, onBack }: Props) {
         ) : null}
         {state === "error" ? (
           <section className="card-surface space-y-3 border-2 border-destructive p-4" role="alert">
+            <h2 className="font-extrabold uppercase text-destructive">{TOUR_TIRE_FAILURE_TITLE[reason ?? "other"]}</h2>
             <p className="font-bold text-destructive">{error}</p>
-            <p className="text-sm">Vos photos sont conservées. Relancez l’analyse ou reprenez seulement les photos manquantes.</p>
-            <Button onClick={() => void launch(/inexploitable|Réponse IA illisible/i.test(error))} className="w-full rounded-xl bg-brand px-4 py-3 font-bold uppercase text-brand-foreground">Réessayer</Button>
+            <p className="text-sm">
+              {reason === "missing_photos"
+                ? "Les photos déjà prises sont conservées. Reprenez seulement les photos manquantes, ou contrôlez les pneus manuellement."
+                : reason === "budget"
+                  ? "Vos photos et vos saisies sont conservées. L’analyse automatique ne peut pas être relancée pour le moment : contrôlez les pneus manuellement pour terminer."
+                  : "Vos photos et vos saisies sont conservées. Vous pouvez relancer l’analyse ou contrôler les pneus manuellement pour terminer."}
+            </p>
+            {manual ? (
+              <Button onClick={() => setState("manual")} className="h-auto w-full whitespace-normal rounded-xl bg-brand px-4 py-4 text-base font-extrabold uppercase text-brand-foreground">Contrôler les pneus manuellement et terminer</Button>
+            ) : null}
+            {reason !== "budget" && reason !== "missing_photos" ? (
+              <Button variant="outline" onClick={() => void launch(/inexploitable|Réponse IA illisible/i.test(error))} className="w-full rounded-xl border-2 border-border px-4 py-3 font-bold uppercase">Réessayer</Button>
+            ) : null}
+            {fallbackLabel ? (
+              <Button variant="outline" onClick={() => void launch(false, true)} className="h-auto w-full whitespace-normal rounded-xl border-2 border-border px-4 py-3 font-bold uppercase">Relancer avec le modèle de secours ({fallbackLabel})</Button>
+            ) : null}
             <Button variant="outline" onClick={onBack} className="w-full rounded-xl border-2 border-border px-4 py-3 font-bold uppercase">Revenir au tour</Button>
           </section>
+        ) : null}
+        {state === "manual" && manual ? (
+          <ManualTires tourId={tourId} manual={manual} reason={reason} onCancel={() => setState("error")} />
         ) : null}
         {state === "review" ? (
           <>
@@ -131,6 +168,118 @@ function TourTiresInitial({ plate, tourId, run, onValidate, onBack }: Props) {
 }
 
 const STATUS_ORDER: TireStatus[] = ["ok", "watch", "defect"];
+const STATUS_ON: Record<TireStatus, string> = {
+  ok: "border-status-ok bg-status-ok-soft text-status-ok",
+  watch: "border-status-watch bg-status-watch-soft text-status-watch",
+  defect: "border-status-defect bg-status-defect-soft text-status-defect",
+};
+
+/** Contrôle manuel après échec de l'analyse : aucun statut présélectionné, aucune mesure préremplie par l'IA. */
+function ManualTires({ tourId, manual, reason, onCancel }: { tourId: string; manual: TourTiresManual; reason: TourTireFailureReason | null; onCancel: () => void }) {
+  const [entries, setEntries] = useState<ManualTireEntries | null>(null);
+  const [photos, setPhotos] = useState<Partial<Record<TourTireKey, TourTiresManualPhoto[]>>>({});
+  const [loadError, setLoadError] = useState("");
+  const [issues, setIssues] = useState<ManualTireIssue[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const loading = useRef(false);
+
+  async function load() {
+    if (loading.current) return;
+    loading.current = true; setLoadError("");
+    try {
+      const r = await manual.load();
+      setPhotos(r.photos);
+      setEntries(preloadManualTires(r.points, readManualDraft(tourId)));
+    } catch {
+      // Les photos sont un confort : sans elles, la saisie reste possible.
+      setLoadError("Photos ou saisies précédentes non chargées. Vous pouvez tout de même saisir le contrôle.");
+      setEntries(preloadManualTires([], readManualDraft(tourId)));
+    } finally { loading.current = false; }
+  }
+  useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+
+  function patch(key: TourTireKey, p: Partial<ManualTireEntry>) {
+    setEntries((all) => {
+      if (!all) return all;
+      const next = { ...all, [key]: { ...(all[key] ?? emptyManualTire()), ...p } };
+      writeManualDraft(tourId, next);
+      return next;
+    });
+    setIssues((list) => list.filter((i) => i.key !== key));
+  }
+
+  async function submit() {
+    if (busy || !entries) return;
+    const found = validateManualTires(entries);
+    setIssues(found); setSaveError("");
+    if (found.length) return;
+    setBusy(true);
+    try { await manual.onValidate(entries, reason); writeManualDraft(tourId, null); }
+    catch (e) { setSaveError(e instanceof Error && e.message ? e.message : "Contrôle non enregistré. Réessayez : votre saisie est conservée."); }
+    finally { setBusy(false); }
+  }
+
+  if (!entries) return <section className="card-surface p-5 text-center" role="status"><Loader2 className="mx-auto h-7 w-7 animate-spin text-brand" /><p className="mt-2 text-sm font-bold">Chargement des photos…</p></section>;
+  return (
+    <>
+      <section className="card-surface space-y-1 p-4">
+        <h2 className="font-extrabold uppercase">Contrôle manuel des 4 pneus</h2>
+        <p className="text-sm">L’analyse automatique n’a pas abouti. Indiquez pour chaque roue ce que vous avez réellement contrôlé : rien n’est prérempli ni déduit des photos.</p>
+        {loadError ? <p className="text-sm font-bold text-status-watch">{loadError}</p> : null}
+      </section>
+      {TOUR_TIRE_KEYS.map((key) => {
+        const e = entries[key]; const issue = issues.find((i) => i.key === key); const short = TOUR_TIRE_SHORT[key];
+        return (
+          <section key={key} className={`card-surface space-y-3 border-2 p-4 ${issue ? "border-destructive" : "border-transparent"}`} data-testid={`manual-${key}`}>
+            <h3 className="font-extrabold uppercase">Pneu {short}</h3>
+            {photos[key]?.length ? (
+              <div className="grid grid-cols-3 gap-2">
+                {photos[key]!.map((ph) => (
+                  <a key={ph.url} href={ph.url} target="_blank" rel="noreferrer" className="block text-center text-[10px] font-bold uppercase">
+                    <img src={ph.url} alt={`${short} ${ph.label}`} loading="lazy" className="aspect-square w-full rounded-lg object-cover" />
+                    {ph.label}
+                  </a>
+                ))}
+              </div>
+            ) : <p className="text-xs text-muted-foreground">Aucune photo affichable pour cette roue.</p>}
+            <div role="radiogroup" aria-label={`Statut ${short}`} className="grid grid-cols-3 gap-2">
+              {STATUS_ORDER.map((s) => (
+                <button key={s} type="button" role="radio" aria-checked={e.status === s} onClick={() => patch(key, { status: s })}
+                  className={`min-h-11 rounded-lg border-2 px-2 py-2 text-xs font-bold uppercase ${e.status === s ? STATUS_ON[s] : "border-border bg-card text-muted-foreground"}`}>
+                  {TIRE_STATUS_LABEL[s]}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {([["inner", "Gauche"], ["center", "Milieu"], ["outer", "Droite"]] as const).map(([f, label]) => (
+                <label key={f} className="text-center text-[10px] font-bold uppercase">{label} (mm)
+                  <input aria-label={`${short} profondeur ${label}`} inputMode="decimal" disabled={e.depthNotMeasured} value={e[f]} onChange={(ev) => patch(key, { [f]: ev.target.value })}
+                    className="mt-1 w-full rounded-lg border-2 border-border px-2 py-2 text-center text-lg disabled:opacity-40" />
+                </label>
+              ))}
+            </div>
+            <label className="flex min-h-11 items-center gap-2 text-sm font-bold">
+              <input type="checkbox" aria-label={`${short} profondeur non mesurée`} checked={e.depthNotMeasured} onChange={(ev) => patch(key, ev.target.checked ? { depthNotMeasured: true, inner: "", center: "", outer: "" } : { depthNotMeasured: false })} className="h-5 w-5" />
+              Profondeur non mesurée
+            </label>
+            <label className="block text-xs font-bold uppercase">Commentaire
+              <textarea aria-label={`${short} commentaire`} value={e.comment} onChange={(ev) => patch(key, { comment: ev.target.value })} rows={2}
+                className="mt-1 w-full rounded-lg border-2 border-border px-2 py-2 text-sm normal-case" placeholder="Obligatoire si à surveiller ou à remplacer" />
+            </label>
+            {issue ? <p role="alert" className="text-sm font-bold text-destructive">À compléter : {issue.messages.join(" ; ")}.</p> : null}
+          </section>
+        );
+      })}
+      {issues.length ? <p role="alert" className="rounded-lg border-2 border-destructive p-3 text-sm font-bold text-destructive">Contrôle incomplet : {issues.map((i) => TOUR_TIRE_SHORT[i.key]).join(", ")}.</p> : null}
+      {saveError ? <p role="alert" className="rounded-lg border-2 border-destructive p-3 text-sm font-bold text-destructive">{saveError}</p> : null}
+      <button disabled={busy} aria-busy={busy} onClick={() => void submit()} className="w-full rounded-xl bg-brand px-4 py-5 text-lg font-extrabold uppercase text-brand-foreground disabled:opacity-50">
+        {busy ? "Enregistrement…" : "Valider le contrôle manuel et terminer"}
+      </button>
+      <button disabled={busy} onClick={onCancel} className="w-full rounded-xl border-2 border-border px-4 py-3 text-sm font-bold uppercase">Retour (saisie conservée)</button>
+    </>
+  );
+}
 
 function TourTiresEdit({ plate, tourId, onBack, edit }: Props & { edit: NonNullable<Props["edit"]> }) {
   const [rows, setRows] = useState(edit.initial);

@@ -127,3 +127,121 @@ describe("Correction de l’analyse des 4 pneus (tour clôturé)", () => {
     expect(r).toEqual({ ok: true, updates: [] });
   });
 });
+
+import { mergeTourTireAnalysis, tirePressureState } from "../tour-tire-pressure";
+import { buildManualTirePatch, emptyManualTire, preloadManualTires, tourTireFailureReason, tourTireFallbackOffered, validateManualTires, TOUR_TIRES_FALLBACK_MODEL, type ManualTireEntries } from "../tour-tire-manual";
+import { TIRE_STEP_DEFAULT_MODEL } from "../tire-step";
+
+describe("Échec de l’analyse => contrôle manuel (incident CT-722-BG)", () => {
+  const down: TourTiresRun = { ok: false, error: "Analyse automatique momentanément indisponible.", reason: "unavailable", fallbackLabel: "Gemini 3.8 Flash" };
+  const storedPoints = TOUR_TIRE_KEYS.map((k) => ({ point_key: k, status: "ok", comment: null, tire_analysis: { pressure_checked: true } }));
+  const manualOf = (onValidate = vi.fn(async () => {})) => ({
+    load: vi.fn(async () => ({ photos: Object.fromEntries(TOUR_TIRE_KEYS.map((k) => [k, ["Bande", "Flanc", "Dimension"].map((l) => ({ label: l, url: `https://x/${k}/${l}` }))])), points: storedPoints })),
+    onValidate,
+  });
+
+  it("503 : motif distinct, une seule tentative, bouton manuel, relance de secours seulement au clic", async () => {
+    const run = vi.fn<(f: boolean, o?: { fallback: true }) => Promise<TourTiresRun>>().mockResolvedValueOnce(down).mockResolvedValueOnce(okRun());
+    render(<TourTiresAnalysis plate="CT-722-BG" tourId="t503" run={run} onValidate={vi.fn()} onBack={vi.fn()} manual={manualOf()} />);
+    await waitFor(() => expect(screen.getByText("Service d’analyse temporairement indisponible")).toBeTruthy());
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Contrôler les pneus manuellement et terminer")).toBeTruthy();
+    fireEvent.click(screen.getByText(/Relancer avec le modèle de secours/));
+    await waitFor(() => expect(screen.getByText(/Synthèse des quatre roues/)).toBeTruthy());
+    expect(run).toHaveBeenLastCalledWith(false, { fallback: true });
+  });
+
+  it("budget : ni Réessayer ni modèle de secours, le manuel reste proposé", async () => {
+    const run = vi.fn(async (): Promise<TourTiresRun> => ({ ok: false, error: "Budget atteint", reason: "budget", fallbackLabel: null }));
+    render(<TourTiresAnalysis plate="P" tourId="tb" run={run} onValidate={vi.fn()} onBack={vi.fn()} manual={manualOf()} />);
+    await waitFor(() => expect(screen.getByText(/budget ou quota atteint/)).toBeTruthy());
+    expect(screen.queryByText("Réessayer")).toBeNull();
+    expect(screen.queryByText(/modèle de secours/)).toBeNull();
+    expect(screen.getByText("Contrôler les pneus manuellement et terminer")).toBeTruthy();
+  });
+
+  it("503 -> manuel -> clôture : rien de présélectionné, manques signalés, photos affichées, validation réelle transmise", async () => {
+    const onValidate = vi.fn(async () => {}); const manual = manualOf(onValidate);
+    const run = vi.fn(async () => down);
+    render(<TourTiresAnalysis plate="CT-722-BG" tourId="tm" run={run} onValidate={vi.fn()} onBack={vi.fn()} manual={manual} />);
+    await waitFor(() => screen.getByText("Contrôler les pneus manuellement et terminer"));
+    fireEvent.click(screen.getByText("Contrôler les pneus manuellement et terminer"));
+    await waitFor(() => expect(screen.getByTestId("manual-pneu_avg")).toBeTruthy());
+    expect(screen.getAllByRole("img")).toHaveLength(12);
+    // Le statut « ok » par défaut du point n'est jamais repris comme une validation.
+    expect(screen.getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true")).toHaveLength(0);
+    fireEvent.click(screen.getByText("Valider le contrôle manuel et terminer"));
+    expect(onValidate).not.toHaveBeenCalled();
+    expect(screen.getByText(/Contrôle incomplet : AVG, AVD, ARG, ARD/)).toBeTruthy();
+    for (const short of ["AVG", "AVD", "ARG"]) {
+      fireEvent.click(screen.getByRole("radiogroup", { name: `Statut ${short}` }).querySelectorAll("button")[0]!);
+      fireEvent.click(screen.getByLabelText(`${short} profondeur non mesurée`));
+    }
+    fireEvent.click(screen.getByRole("radiogroup", { name: "Statut ARD" }).querySelectorAll("button")[2]!);
+    fireEvent.change(screen.getByLabelText("ARD profondeur Milieu"), { target: { value: "1,4" } });
+    fireEvent.click(screen.getByText("Valider le contrôle manuel et terminer"));
+    expect(onValidate).not.toHaveBeenCalled(); // anomalie sans commentaire
+    fireEvent.change(screen.getByLabelText("ARD commentaire"), { target: { value: "Usure au témoin" } });
+    fireEvent.click(screen.getByText("Valider le contrôle manuel et terminer"));
+    await waitFor(() => expect(onValidate).toHaveBeenCalledTimes(1));
+    const [entries, reason] = onValidate.mock.calls[0] as unknown as [ManualTireEntries, string];
+    expect(reason).toBe("unavailable");
+    expect(entries.pneu_avg).toMatchObject({ status: "ok", depthNotMeasured: true, inner: "" });
+    expect(entries.pneu_ard).toMatchObject({ status: "defect", center: "1,4", comment: "Usure au témoin" });
+    expect(run).toHaveBeenCalledTimes(1); // aucune relance automatique
+  });
+
+  it("reprise sans perte : la saisie survit au retour à l’erreur puis au manuel", async () => {
+    const manual = manualOf();
+    render(<TourTiresAnalysis plate="P" tourId="tr" run={vi.fn(async () => down)} onValidate={vi.fn()} onBack={vi.fn()} manual={manual} />);
+    await waitFor(() => screen.getByText("Contrôler les pneus manuellement et terminer"));
+    fireEvent.click(screen.getByText("Contrôler les pneus manuellement et terminer"));
+    await waitFor(() => screen.getByTestId("manual-pneu_avg"));
+    fireEvent.change(screen.getByLabelText("AVG profondeur Gauche"), { target: { value: "5" } });
+    fireEvent.click(screen.getByText("Retour (saisie conservée)"));
+    fireEvent.click(screen.getByText("Contrôler les pneus manuellement et terminer"));
+    await waitFor(() => expect((screen.getByLabelText("AVG profondeur Gauche") as HTMLInputElement).value).toBe("5"));
+  });
+
+  it("règles : motif d’échec et offre de secours", () => {
+    expect(tourTireFailureReason({ status: 503 })).toBe("unavailable");
+    expect(tourTireFailureReason({ httpStatus: null })).toBe("unavailable");
+    expect(tourTireFailureReason({ blocked: true })).toBe("budget");
+    expect(tourTireFailureReason({ status: 402, blocked: true })).toBe("budget");
+    expect(tourTireFallbackOffered({ status: 503 }, TIRE_STEP_DEFAULT_MODEL)).toBe(true);
+    expect(tourTireFallbackOffered({ blocked: true }, TIRE_STEP_DEFAULT_MODEL)).toBe(false);
+    expect(tourTireFallbackOffered({ status: 429, blocked: true }, TIRE_STEP_DEFAULT_MODEL)).toBe(false);
+    expect(tourTireFallbackOffered({ status: 503 }, TOUR_TIRES_FALLBACK_MODEL.id)).toBe(false);
+  });
+
+  it("règles : OK impossible sous le minimum légal, profondeur hors bornes refusée", () => {
+    const e = Object.fromEntries(TOUR_TIRE_KEYS.map((k) => [k, { ...emptyManualTire(), status: "ok" as const, depthNotMeasured: true }])) as ManualTireEntries;
+    expect(validateManualTires(e)).toEqual([]);
+    e.pneu_avg = { ...e.pneu_avg, depthNotMeasured: false, center: "1.2" };
+    e.pneu_avd = { ...e.pneu_avd, depthNotMeasured: false, center: "40" };
+    const issues = validateManualTires(e);
+    expect(issues.map((i) => i.key)).toEqual(["pneu_avg", "pneu_avd"]);
+    expect(issues[0]!.messages.join()).toContain("minimum légal");
+    expect(issues[1]!.messages.join()).toContain("invalide");
+  });
+
+  it("enregistrement : pression conservée, aucune donnée IA ni mesure inventée, reprise fidèle", () => {
+    const now = new Date("2026-12-11T08:00:00Z");
+    const none = buildManualTirePatch({ ...emptyManualTire(), status: "ok", depthNotMeasured: true }, { actor: { id: "u", name: "Dominique" }, reason: "unavailable", now });
+    expect(none).toMatchObject({ status: "ok", measure_value: null, comment: null });
+    expect(none.tire_analysis["tourStep"]).toBeNull();
+    for (const k of ["ai", "final", "grade", "confirmed", "confirmedRef", "quote"]) expect(none.tire_analysis).not.toHaveProperty(k);
+    const merged = mergeTourTireAnalysis({ pressure_checked: true }, none.tire_analysis);
+    expect(tirePressureState(merged)).toBe("checked");
+    expect(merged["manualControl"]).toMatchObject({ byName: "Dominique", aiFailure: "unavailable", depthNotMeasured: true, at: "2026-12-11T08:00:00.000Z" });
+
+    const measured = buildManualTirePatch({ ...emptyManualTire(), status: "watch", inner: "3,5", outer: "2.8", comment: " Usure extérieure " }, { actor: { id: "u", name: null }, reason: null, now });
+    expect(measured).toMatchObject({ status: "watch", measure_value: "2.8", measure_unit: "mm", comment: "Usure extérieure" });
+    const step = measured.tire_analysis["tourStep"] as ReturnType<typeof normalizeTireStep>;
+    expect(step.depth).toMatchObject({ inner_mm: 3.5, center_mm: null, outer_mm: 2.8 });
+    expect(step.sidewall.size).toBeNull();
+    const back = preloadManualTires([{ point_key: "pneu_avg", status: "watch", comment: "Usure extérieure", tire_analysis: mergeTourTireAnalysis({ pressure_checked: false }, measured.tire_analysis) }]);
+    expect(back.pneu_avg).toMatchObject({ status: "watch", inner: "3.5", center: "", outer: "2.8", comment: "Usure extérieure" });
+    expect(back.pneu_avd.status).toBeNull();
+  });
+});
