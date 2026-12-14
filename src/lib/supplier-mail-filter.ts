@@ -16,7 +16,18 @@ const norm = (s: string | null | undefined) =>
 
 const STRONG_SUBJECT = /(facture|bon de livraison|\bbl\b|\bavoir\b|bon de retour|livraison)/;
 const EXCLUDE_SUBJECT = /(newsletter|offre|promo|tarif|contrat|obligation|reglementaire|information|webinar|invitation|salon)/;
-const DEDICATED_BL = ["bl@garagecastillon.fr"];
+/** Adresse dédiée aux BL → code du site qui la possède. Une adresse dédiée désigne un seul garage. */
+const DEDICATED_BL_SITE: Record<string, string> = { "bl@garagecastillon.fr": "castillon", "bl@dda-lalinde.fr": "dda" };
+const DEDICATED_BL = Object.keys(DEDICATED_BL_SITE);
+const recipients = (m: { to_addresses?: string[] | null | undefined; cc_addresses?: string[] | null | undefined }) =>
+  [...(m.to_addresses ?? []), ...(m.cc_addresses ?? [])].map((a) => norm(a).trim());
+
+/** Codes des sites désignés par les adresses BL dédiées présentes en destinataire (0, 1 ou 2 codes). */
+export function dedicatedBlSiteCodes(m: { to_addresses?: string[] | null | undefined; cc_addresses?: string[] | null | undefined }): string[] {
+  const codes = new Set<string>();
+  for (const a of recipients(m)) { const c = DEDICATED_BL_SITE[a]; if (c) codes.add(c); }
+  return [...codes];
+}
 const DOC_SENDERS = ["vos.documents@groupecazes.fr"];
 
 /** Vraies pièces jointes documentaires (exclut image001.png, logos, signatures). */
@@ -35,26 +46,46 @@ export function isDocumentMail(m: Pick<MailLite, "from_address" | "to_addresses"
   if (!documentAttachments(m.files).length) return false;
   const subj = norm(m.subject);
   const from = norm(m.from_address).trim();
-  const rcpt = [...(m.to_addresses ?? []), ...(m.cc_addresses ?? [])].map((a) => norm(a).trim());
+  const rcpt = recipients(m);
   if (DOC_SENDERS.includes(from)) return true;
   if (rcpt.some((a) => DEDICATED_BL.includes(a))) return true;
   if (STRONG_SUBJECT.test(subj) && !EXCLUDE_SUBJECT.test(subj)) return true;
   return false;
 }
 
-/** Site effectif déduit des adresses ; null si absent ou ambigu. */
+/**
+ * Site effectif. Un site déjà enregistré sur le mail n'est jamais contredit. Sinon l'adresse BL dédiée en
+ * destinataire décide seule (bl@dda-lalinde.fr → dda, bl@garagecastillon.fr → castillon) ; les deux adresses
+ * dédiées ensemble = ambigu. À défaut, domaine des adresses ; null si absent ou ambigu. La boîte de relève
+ * (membre d'un groupe) ne sert jamais à déduire le site.
+ */
 export function effectiveMailSite(
   m: Pick<MailLite, "site_id" | "from_address" | "to_addresses" | "cc_addresses">,
   sites: { id: string; code: string | null }[],
 ): string | null {
   if (m.site_id) return m.site_id;
+  const byCode = (code: string | undefined) => sites.find((s) => s.code === code)?.id ?? null;
+  const dedicated = dedicatedBlSiteCodes(m);
+  if (dedicated.length > 1) return null;
+  if (dedicated.length === 1) return byCode(dedicated[0]);
   const all = [m.from_address ?? "", ...(m.to_addresses ?? []), ...(m.cc_addresses ?? [])].map((a) => norm(a));
   const codes = new Set<string>();
   if (all.some((a) => a.includes("@garagecastillon.fr"))) codes.add("castillon");
   if (all.some((a) => a.includes("@dda-lalinde.fr"))) codes.add("dda");
   if (codes.size !== 1) return null;
-  const code = [...codes][0];
-  return sites.find((s) => s.code === code)?.id ?? null;
+  return byCode([...codes][0]);
+}
+
+/** Conflit à signaler : le site enregistré sur le mail n'est pas celui de l'adresse BL dédiée destinataire (ou deux adresses dédiées). */
+export function mailSiteConflict(
+  m: Pick<MailLite, "site_id" | "to_addresses" | "cc_addresses">,
+  sites: { id: string; code: string | null }[],
+): boolean {
+  const dedicated = dedicatedBlSiteCodes(m);
+  if (dedicated.length > 1) return true;
+  if (!m.site_id || dedicated.length === 0) return false;
+  const id = sites.find((s) => s.code === dedicated[0])?.id;
+  return !!id && id !== m.site_id;
 }
 
 /** Statuts de tri qui sortent un mail de la file. */
@@ -92,7 +123,7 @@ export function isDeliveryNoteMail(m: Pick<MailLite, "from_address" | "to_addres
   if (BL_HINT.test(subj)) return true;
   if (documentAttachments(m.files).some((f) => BL_FILE.test(norm(f)))) return true;
   if (NOT_BL.test(subj)) return false;
-  const rcpt = [...(m.to_addresses ?? []), ...(m.cc_addresses ?? [])].map((a) => norm(a).trim());
+  const rcpt = recipients(m);
   return rcpt.some((a) => DEDICATED_BL.includes(a));
 }
 
@@ -107,10 +138,10 @@ export function operationalMails<T extends MailLite>(
   sites: { id: string; code: string | null }[],
   activeSite: string | null,
   now = new Date(),
-): (T & { effective_site_id: string | null; files: string[] })[] {
+): (T & { effective_site_id: string | null; site_conflict: boolean; files: string[] })[] {
   return mails
     .filter((m) => isOpenRecent(m, now) && isDocumentMail(m))
-    .map((m) => ({ ...m, files: documentAttachments(m.files), effective_site_id: effectiveMailSite(m, sites) }))
+    .map((m) => ({ ...m, files: documentAttachments(m.files), effective_site_id: effectiveMailSite(m, sites), site_conflict: mailSiteConflict(m, sites) }))
     .filter((m) => !activeSite || m.effective_site_id === activeSite || m.effective_site_id === null);
 }
 

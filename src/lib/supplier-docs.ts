@@ -303,7 +303,7 @@ export async function fetchPendingSupplierDocs(siteId: string | null): Promise<S
   return dedupeDocs((data ?? []).map((d) => ({ ...d, extracted: toExtract(d.extracted) })));
 }
 
-export type SupplierMail = { id: string; sent_at: string; from_name: string | null; from_address: string | null; to_addresses: string[] | null; cc_addresses: string[] | null; body_text: string | null; snippet: string | null; subject: string | null; detected_plate: string | null; site_id: string | null; effective_site_id: string | null; files: string[]; attachments: MailAttachment[] };
+export type SupplierMail = { id: string; sent_at: string; from_name: string | null; from_address: string | null; to_addresses: string[] | null; cc_addresses: string[] | null; body_text: string | null; snippet: string | null; subject: string | null; detected_plate: string | null; site_id: string | null; effective_site_id: string | null; site_conflict?: boolean; files: string[]; attachments: MailAttachment[] };
 export type MailAttachment = { id: string; filename: string; mime_type: string | null; storage_path: string | null; imported_doc_id: string | null };
 
 const MAIL_PAGE = 200;

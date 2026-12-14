@@ -45,7 +45,7 @@ export function useBlMailAutoRead(): { pending: PendingBlMail[]; error: string |
 
   useEffect(() => {
     if (running.current || sessionReads >= MAX_PER_SESSION) return;
-    const next = todo.find((t) => t.recent && !attempted.has(t.attachment.id) && !!t.mail.effective_site_id);
+    const next = todo.find((t) => t.recent && !attempted.has(t.attachment.id) && !!t.mail.effective_site_id && !t.mail.site_conflict);
     if (!next) return;
     running.current = true;
     sessionReads++;
