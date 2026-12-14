@@ -128,9 +128,13 @@ export function reviewReasons(x: X & { documents?: DocSummary[] | null; invoice_
  * Confirmation ciblée avant une action métier (réception, commande) quand la lecture du document porte des
  * lignes signalées : null si rien n'est signalé (BL valide ou sans prix => aucune question).
  */
-export function readConfirmMessage(x: { control_alerts?: string[] | null; suspect_lines?: number[] | null } | null | undefined): string | null {
-  if (!x?.suspect_lines?.length || !x.control_alerts?.length) return null;
-  return `Lecture du document à vérifier :\n${x.control_alerts.slice(0, 6).map((a) => `• ${a}`).join("\n")}\n\nAvez-vous contrôlé sur le document les références, quantités et prix saisis ?`;
+export function readConfirmMessage(x: { control_alerts?: string[] | null; suspect_lines?: number[] | null; documents?: DocSummary[] | null; review_reasons?: string[] | null } | null | undefined): string | null {
+  // Fichier portant plusieurs documents, ou destinataire imprimé d'un autre garage : question posée même sans écart chiffré.
+  const structural = [multiDocReason(x?.documents), ...(x?.review_reasons ?? []).filter((r) => /^Garage à vérifier/.test(r))].filter((r): r is string => !!r);
+  const numeric = x?.suspect_lines?.length && x.control_alerts?.length ? x.control_alerts : [];
+  const all = [...new Set([...structural, ...numeric])];
+  if (!all.length) return null;
+  return `Lecture du document à vérifier :\n${all.slice(0, 6).map((a) => `• ${a}`).join("\n")}\n\nAvez-vous contrôlé sur le document les références, quantités et prix saisis ?`;
 }
 
 const blank = (v: unknown) => v == null || v === "" || (Array.isArray(v) && !v.length);

@@ -135,6 +135,10 @@ describe("deux factures dans un même fichier (lecture visuelle réelle)", () =>
     expect(x.control_alerts).toBeUndefined();
     expect(x.suspect_lines).toBeUndefined();
     expect(reviewReasons(x, { visionFailed: false })).toEqual(x.review_reasons);
+    // Avant toute réception ou commande : question ciblée, même sans écart chiffré.
+    expect(readConfirmMessage(x)).toMatch(/2 documents distincts/);
+    expect(readConfirmMessage({ review_reasons: ["Garage à vérifier : le destinataire imprimé…"] })).toMatch(/Garage à vérifier/);
+    expect(readConfirmMessage({ review_reasons: ["Date du document non lue"] })).toBeNull();
     expect(JSON.stringify(normalizePurchaseExtract(x))).toBe(JSON.stringify(x));
   });
 
