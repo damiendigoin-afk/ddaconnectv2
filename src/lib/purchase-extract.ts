@@ -5,6 +5,7 @@
 import { findFrenchPlate } from "@/lib/plate";
 import type { InvoiceExtract, InvoiceLine, SupplierInfo } from "@/lib/supplier-docs";
 import { classifyLineKind, isDateLikeNumber, validatePurchase } from "@/lib/purchase-validate";
+import { isRenaultContext, restoreRenaultSuffix } from "@/lib/doc-rules";
 
 type Raw = Record<string, unknown> & Partial<Record<"doc_kind"|"document_number"|"document_date"|"delivery_note_number"|"invoice_number"|"invoice_date"|"plate"|"plate_printed"|"customer_or_site"|"total_ht"|"vat_amount"|"total_ttc"|"handwritten_notes"|"lines"|"quantity"|"qty"|"qte"|"qty_ordered"|"amount"|"net_amount"|"line_total_ht"|"montant_net"|"net_unit_price"|"unit_net_price"|"client_price"|"public_price"|"list_price"|"unit_price"|"price"|"expected_unit_cost_ht"|"discount_pct", unknown>>;
 
@@ -129,7 +130,9 @@ export function normalizePurchaseExtract(input: unknown): InvoiceExtract {
   const o = (input && typeof input === "object" ? input : {}) as Raw;
   const rawLines = rows(o);
   // Lignes d'information (« ** BL … DU … ** ») : jamais des articles.
-  let lines = rawLines.map(normLine).filter((l) => (l.reference || l.label) && !(l as { _info?: boolean })._info);
+  // Filière Renault/Faurie : « R » final de la référence déplacé en tête de désignation (lecture IA comprise).
+  const renaultCtx = isRenaultContext([o["supplier"], o["distributor"], o["distributeur"], o["vendor"], o["seller"], o["template"]].map((v) => str(v) ?? "").join(" "));
+  let lines = rawLines.map(normLine).map((l) => restoreRenaultSuffix(l, renaultCtx)).filter((l) => (l.reference || l.label) && !(l as { _info?: boolean })._info);
   const totalHt = num(o.total_ht);
 
   // Cohérence globale : si les montants nets somment au total HT, ils fixent le PA unitaire.

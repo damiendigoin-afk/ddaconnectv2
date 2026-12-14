@@ -161,6 +161,38 @@ export function isSplitRefHead(head: string | null | undefined, tail: string | n
   return /^\d{3}$/.test(head ?? "") && /^[A-Z][A-Z0-9]{6}$/i.test(tail ?? "") && ((tail ?? "").match(/\d/g)?.length ?? 0) >= 4;
 }
 
+/** Document de la filière Renault (portail de commande, distributeur Renault/Dacia/Alpine, groupe Faurie). */
+export function isRenaultContext(text: string | null | undefined): boolean {
+  return /\b(?:renault|dacia|alpine|faurie)\b/i.test(text ?? "");
+}
+
+/**
+ * Référence Renault de 10 caractères (9 chiffres + « R ») imprimée avec le « R » détaché (« 165464877 R ») :
+ * le « R » isolé est recollé à la référence. Texte de la filière Renault uniquement, exactement 9 chiffres,
+ * « R » seul suivi d'un espace ou d'une fin de ligne ; toute autre référence reste intacte.
+ */
+export function joinRenaultSuffix(text: string): string {
+  if (!isRenaultContext(text)) return text;
+  return text.replace(/(^|[ \t:])(\d{9})[ \t]+R(?=[ \t]|$)/gm, "$1$2R");
+}
+
+/**
+ * Même règle sur une ligne déjà lue (lecture IA, second passage) : référence de 9 chiffres exactement
+ * et désignation commençant par un « R » isolé → le « R » revient à la référence et quitte la désignation.
+ * Sans contexte Renault/Faurie, ou pour toute autre forme, la ligne est rendue telle quelle.
+ */
+export function restoreRenaultSuffix<T extends { reference: string | null; label: string | null }>(line: T, renaultContext: boolean): T {
+  if (!renaultContext || !line.reference) return line;
+  const ref = line.reference.trim();
+  if (/^\d{9}\s+R$/i.test(ref)) return { ...line, reference: `${ref.slice(0, 9)}R` };
+  if (!/^\d{9}$/.test(ref)) return line;
+  const m = /^R(?:\s+(.*))?$/.exec((line.label ?? "").trim());
+  if (!m) return line;
+  const rest = (m[1] ?? "").trim();
+  if (rest && !/[A-Za-zÀ-ÿ]{3}/.test(rest)) return line;
+  return { ...line, reference: `${ref}R`, label: rest || null };
+}
+
 const REF = String.raw`([A-Z0-9][A-Z0-9.\-/]{3,})`;
 const NOT_REF = /^(total|sous|tva|port|frais|remise|net|montant|page|date|facture|commande)$/i;
 
@@ -695,7 +727,7 @@ const HT_AMOUNT = /(\d{1,5}(?:[ .]\d{3})*[.,]\d{2})\s*(?:€|EUR)?\s*H\.?\s?T\.?
  */
 export function renaultOrderDetailRules(raw: string): Fields | null {
   if (!isRenaultOrderDetail(raw)) return null;
-  const text = splitRenaultColumns(cleanText(raw));
+  const text = joinRenaultSuffix(splitRenaultColumns(cleanText(raw)));
   const rows = text.split("\n").map((r) => r.trim()).filter(Boolean);
   const valueOf = (label: RegExp): string | null => {
     for (let i = 0; i < rows.length; i += 1) {
@@ -874,7 +906,8 @@ export function logiwebOrderRules(raw: string): Fields | null {
   };
 }
 
-export function purchaseRules(raw: string, ctx: RuleContext = {}): Fields {
+export function purchaseRules(rawText: string, ctx: RuleContext = {}): Fields {
+  const raw = joinRenaultSuffix(rawText);
   const renault = renaultOrderDetailRules(raw);
   if (renault) return renault;
   const logiweb = logiwebOrderRules(raw);
