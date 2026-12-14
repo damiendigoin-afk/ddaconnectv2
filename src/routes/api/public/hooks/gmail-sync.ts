@@ -5,7 +5,8 @@ import { createFileRoute } from "@tanstack/react-router";
  *
  * Sécurité : header `apikey` = clé publishable/anon du projet (aucun secret côté client).
  * Garde-fous : job désactivable depuis /automatisations, verrou anti-concurrence (lease
- * de 20 min sur automation_jobs.last_status), budget borné par exécution, journalisation
+ * de 20 min sur automation_jobs.last_status, doublé d'un verrou atomique par boîte dans le moteur,
+ * partagé avec la relève manuelle), budget borné par boîte et par exécution, journalisation
  * systématique dans automation_runs.
  */
 
@@ -53,13 +54,14 @@ export const Route = createFileRoute("/api/public/hooks/gmail-sync")({
 
         try {
           const { syncAllGmailAccountsServer } = await import("@/lib/gmail-sync.server");
-          const res = await syncAllGmailAccountsServer({ maxIncremental: 250, maxBackfill: 150 });
+          const res = await syncAllGmailAccountsServer();
           payload = res;
           if (res.errors > 0) status = res.ingested > 0 ? "partiel" : "echec";
+          else if (res.quota > 0) status = "partiel"; // quota temporaire : reprise à une relève suivante, pas un échec
           const parts = res.details.map((d) =>
             d.error
               ? `${d.address} : échec (${d.error})`
-              : `${d.address} : ${d.ingested} importé(s), ${d.duplicates} doublon(s)`,
+              : `${d.address || "boîte"} : ${d.ingested} importé(s), ${d.duplicates} doublon(s)${d.notice ? ` — ${d.notice}` : ""}`,
           );
           message =
             `${res.accounts} boîte(s) · ${res.fetched} message(s) lus, ${res.ingested} importé(s), ` +

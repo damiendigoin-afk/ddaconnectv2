@@ -20,6 +20,8 @@ export type EmailAccount = {
   last_sync_at: string | null;
   last_error: string | null;
   gmail_connected: boolean;
+  quota_cooldown_until?: string | null;
+  backfill_complete?: boolean;
 };
 
 export type EmailRow = {

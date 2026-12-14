@@ -34,10 +34,14 @@ async function loadAttachment(data: { attachmentId: string }, context: { supabas
       .not("gmail_message_id", "is", null)
       .not("account_id", "is", null);
     const { getValidAccessToken, getMessage, getAttachmentBytes } = await import("@/lib/gmail-oauth.server");
+    const { GMAIL_QUOTA_MESSAGE, isGmailQuota, quotaCooldownMs } = await import("@/lib/gmail-quota");
     const { pickGmailPart } = await import("@/lib/supplier-mail-filter");
     let lastErr = "Aucun message Gmail d'origine enregistré pour ce mail.";
     for (const r of receipts ?? []) {
       try {
+        // Les pièces jointes partagent le quota Gmail de la boîte : aucun appel pendant une pause quota.
+        const { data: acc } = await supabaseAdmin.from("email_accounts").select("quota_cooldown_until").eq("id", r.account_id!).maybeSingle();
+        if (acc?.quota_cooldown_until && Date.parse(acc.quota_cooldown_until) > Date.now()) { lastErr = GMAIL_QUOTA_MESSAGE; continue; }
         const { data: tok } = await supabaseAdmin
           .from("email_oauth_tokens")
           .select("access_token, refresh_token, expires_at, scope")
@@ -63,6 +67,10 @@ async function loadAttachment(data: { attachmentId: string }, context: { supabas
         return { ok: true as const, filename: att.filename, mime, base64: toB64(bytes), storagePath: up.error ? null : path };
       } catch (e) {
         lastErr = e instanceof Error ? e.message : String(e);
+        if (isGmailQuota(e)) {
+          // Quota atteint en ouvrant une pièce jointe : la relève de cette boîte se met en pause elle aussi.
+          await supabaseAdmin.from("email_accounts").update({ quota_cooldown_until: new Date(Date.now() + quotaCooldownMs(1, e.retryAfterSec, Math.random(), e.reason)).toISOString() }).eq("id", r.account_id!);
+        }
       }
     }
     return { ok: false as const, reason: "non_archive", message: `Fichier non archivé — ouvrir le mail. (${lastErr})` };

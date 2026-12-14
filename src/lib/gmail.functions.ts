@@ -1,6 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+
 /**
  * Server functions for Gmail OAuth integration (Lot 4).
  *
@@ -9,9 +11,9 @@ import { z } from "zod";
  * - disconnectGmail: removes stored OAuth tokens
  * - getGmailStatus: checks if a mailbox has valid tokens
  *
- * These are public (no requireSupabaseAuth) because the OAuth callback is
- * an external redirect and the sync is triggered by managers. The account_id
- * is validated against the signed state parameter.
+ * The OAuth callback is an external redirect; the account_id is validated against the
+ * signed state parameter. The two sync functions require a signed-in user: an anonymous
+ * caller must not be able to spend the mailbox's Gmail quota.
  */
 
 export const getGmailAuthUrl = createServerFn({ method: "GET" })
@@ -26,6 +28,7 @@ export const getGmailAuthUrl = createServerFn({ method: "GET" })
   });
 
 export const syncGmailAccount = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((data) => z.object({ accountId: z.string().uuid() }).parse(data))
   .handler(async ({ data }) => {
     const { syncGmailAccountServer } = await import("@/lib/gmail-sync.server");
@@ -37,11 +40,15 @@ export const syncGmailAccount = createServerFn({ method: "POST" })
       ingested: res.ingested,
       duplicates: res.duplicates,
       backfillRemaining: res.backfillRemaining,
+      status: res.status,
+      // Quota temporaire ou relève déjà en cours : information, pas une erreur ni une demande de reconnexion.
+      notice: res.notice,
     };
   });
 
 /** Synchronise toutes les boîtes Gmail connectées (bouton manager + automatisation). */
 export const syncAllGmailAccounts = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .handler(async () => {
     const { syncAllGmailAccountsServer } = await import("@/lib/gmail-sync.server");
     const res = await syncAllGmailAccountsServer();
@@ -52,12 +59,14 @@ export const syncAllGmailAccounts = createServerFn({ method: "POST" })
       ingested: res.ingested,
       duplicates: res.duplicates,
       errors: res.errors,
+      quota: res.quota,
       backfillRemaining: res.backfillRemaining,
       details: res.details.map((d) => ({
         address: d.address,
         fetched: d.fetched,
         ingested: d.ingested,
         duplicates: d.duplicates,
+        notice: d.notice,
         error: d.error,
       })),
     };

@@ -2347,9 +2347,14 @@ export type Database = {
           last_sync_at: string | null
           last_sync_count: number
           provider: string
+          quota_cooldown_until: string | null
+          quota_strikes: number
           site_id: string | null
           status: string
           sync_cursor: string | null
+          sync_engine_version: number
+          sync_lease_token: string | null
+          sync_lease_until: string | null
           updated_at: string
           user_id: string | null
         }
@@ -2368,9 +2373,14 @@ export type Database = {
           last_sync_at?: string | null
           last_sync_count?: number
           provider?: string
+          quota_cooldown_until?: string | null
+          quota_strikes?: number
           site_id?: string | null
           status?: string
           sync_cursor?: string | null
+          sync_engine_version?: number
+          sync_lease_token?: string | null
+          sync_lease_until?: string | null
           updated_at?: string
           user_id?: string | null
         }
@@ -2388,9 +2398,14 @@ export type Database = {
           last_sync_at?: string | null
           last_sync_count?: number
           provider?: string
+          quota_cooldown_until?: string | null
+          quota_strikes?: number
           site_id?: string | null
           status?: string
           sync_cursor?: string | null
+          sync_engine_version?: number
+          sync_lease_token?: string | null
+          sync_lease_until?: string | null
           updated_at?: string
           user_id?: string | null
         }
@@ -3419,6 +3434,33 @@ export type Database = {
             columns: ["import_id"]
             isOneToOne: false
             referencedRelation: "imports"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      gmail_seen_messages: {
+        Row: {
+          account_id: string
+          gmail_message_id: string
+          seen_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          account_id: string
+          gmail_message_id: string
+          seen_at?: string
+        }
+        Update: {
+          account_id?: string
+          gmail_message_id?: string
+          seen_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "gmail_seen_messages_account_id_fkey"
+            columns: ["account_id"]
+            isOneToOne: false
+            referencedRelation: "email_accounts"
             referencedColumns: ["id"]
           },
         ]

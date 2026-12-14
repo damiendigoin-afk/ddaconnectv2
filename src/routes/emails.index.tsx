@@ -1,3 +1,4 @@
+import { gmailAccountNotice } from "@/lib/gmail-quota";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -151,7 +152,9 @@ function EmailsPage() {
   const syncGmail = useMutation({
     mutationFn: (accountId: string) => syncGmailAccount({ data: { accountId } }),
     onSuccess: async (res) => {
-      toast.success(`${res.ingested} email(s) importé(s), ${res.duplicates} doublon(s)`);
+      const counts = `${res.ingested} email(s) importé(s), ${res.duplicates} doublon(s)`;
+      if (res.notice) toast.warning(`${res.notice} · ${counts}`);
+      else toast.success(res.backfillRemaining ? `${counts} · historique en cours de rattrapage` : counts);
       await qc.invalidateQueries({ queryKey: ["emails"] });
       await qc.invalidateQueries({ queryKey: ["email-accounts"] });
     },
@@ -333,6 +336,10 @@ function EmailsPage() {
                       {a.last_sync_at
                         ? ` · dernière collecte ${new Date(a.last_sync_at).toLocaleString("fr-FR")}`
                         : ""}
+                      {a.gmail_connected && a.backfill_complete === false ? " · historique en cours de rattrapage" : ""}
+                      {a.gmail_connected && gmailAccountNotice(a) ? (
+                        <div className="font-bold text-foreground" data-testid="gmail-account-notice">{gmailAccountNotice(a)}</div>
+                      ) : null}
                     </div>
                   </div>
                 </div>

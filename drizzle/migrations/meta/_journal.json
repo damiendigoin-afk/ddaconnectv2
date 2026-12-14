@@ -519,6 +519,20 @@
       "when": 1796730039970,
       "tag": "0073_expense_validation_manager_only",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797234747488,
+      "tag": "0074_gmail_sync_lease_cooldown",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797234841024,
+      "tag": "0075_gmail_seen_messages",
+      "breakpoints": true
     }
   ]
 }

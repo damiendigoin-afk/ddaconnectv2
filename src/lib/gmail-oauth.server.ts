@@ -16,6 +16,7 @@
  */
 
 import { createHmac, timingSafeEqual } from "crypto";
+import { gmailFailure } from "@/lib/gmail-quota";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -312,9 +313,7 @@ export async function listMessageIds(
   const res = await fetch(`${GMAIL_API}/messages?${params.toString()}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
-  if (!res.ok) {
-    throw new Error(`Gmail list failed [${res.status}]: ${await res.text()}`);
-  }
+  if (!res.ok) throw await gmailFailure("Gmail list failed", res);
   const data = await res.json();
   const out: { ids: string[]; nextPageToken?: string } = {
     ids: (data.messages ?? []).map((m: any) => m.id as string),
@@ -323,15 +322,16 @@ export async function listMessageIds(
   return out;
 }
 
-/** Récupère un message Gmail complet (null si l'appel échoue). */
+/**
+ * Récupère un message Gmail complet. null uniquement si le message n'existe plus (404) ;
+ * tout autre échec (quota, accès refusé, panne) est levé en GmailApiError, jamais masqué.
+ */
 export async function getMessage(accessToken: string, id: string): Promise<any | null> {
   const res = await fetch(`${GMAIL_API}/messages/${id}?format=full`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
-  if (!res.ok) {
-    console.error(`Gmail get ${id} failed [${res.status}]`);
-    return null;
-  }
+  if (res.status === 404) return null;
+  if (!res.ok) throw await gmailFailure("Gmail get failed", res);
   return res.json();
 }
 
@@ -349,7 +349,7 @@ export async function getAttachmentBytes(accessToken: string, messageId: string,
   const res = await fetch(`${GMAIL_API}/messages/${messageId}/attachments/${attachmentId}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
-  if (!res.ok) throw new Error(`Gmail pièce jointe [${res.status}]: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) throw await gmailFailure("Gmail pièce jointe", res);
   const data = (await res.json()) as { data?: string };
   const b64 = (data.data ?? "").replace(/-/g, "+").replace(/_/g, "/");
   return Uint8Array.from(Buffer.from(b64, "base64"));
