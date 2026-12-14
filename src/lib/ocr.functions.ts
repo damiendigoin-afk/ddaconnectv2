@@ -6,7 +6,7 @@ import { OR_SCAN_MODEL } from "./or-scan-model";
 import { OR_SCAN_PROMPT } from "./or-scan-prompt";
 import { learnSupplierProfile, readDocument } from "./doc-pipeline.server";
 import { needsLinesRecheck, pickRecheck, reviewReasons } from "./purchase-validate";
-import { plausibleMileage, repairOrderRules, sanitizeRepairOrder, type DocKind } from "./doc-rules";
+import { isRenaultContext, plausibleMileage, repairOrderRules, restoreRenaultSuffix, sanitizeRepairOrder, type DocKind } from "./doc-rules";
 import { findFrenchPlate } from "./plate";
 import { ctProvenance, isPhotoDataUrl } from "./ct-ocr";
 import { mergeIdentifierPass, needsIdentifierPass, normalizePurchaseExtract, parseIdentifierPass } from "./purchase-extract";
@@ -238,6 +238,15 @@ ${PURCHASE_VISION_RULES}`;
     if (!result.ok) return { ok: false as const, error: result.error, json: "" };
     const parsed = parseJsonBlock(result.content);
     if (!parsed) return { ok: false as const, error: "Document fournisseur illisible : saisissez les informations manuellement.", json: "" };
+    // Filière Renault/Faurie : « R » final de la référence déplacé en tête de désignation (même règle que les commandes et BL).
+    if (Array.isArray(parsed["lines"]) && isRenaultContext(typeof parsed["supplier"] === "string" ? parsed["supplier"] : "")) {
+      parsed["lines"] = (parsed["lines"] as unknown[]).map((l) => {
+        if (!l || typeof l !== "object") return l;
+        const o = l as Record<string, unknown>;
+        if (typeof o["reference"] !== "string") return l;
+        return { ...o, ...restoreRenaultSuffix({ reference: o["reference"], label: typeof o["label"] === "string" ? o["label"] : null }, true) };
+      });
+    }
     return { ok: true as const, error: "", json: JSON.stringify(parsed) };
   });
 
