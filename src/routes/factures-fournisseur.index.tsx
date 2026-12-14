@@ -83,7 +83,7 @@ function SupplierInvoices() {
       let extracted: InvoiceExtract = {};
       try {
         const dataUrl = await blobToDataUrl(usable);
-        const res = await ocrSupplierInvoice({ data: { text: await localDocText(dataUrl), dataUrl, filename: usable.name } });
+        const res = await ocrSupplierInvoice({ data: { text: await localDocText(dataUrl, usable.name, undefined, { tagScan: true }), dataUrl, filename: usable.name } });
         if (res.ok) extracted = JSON.parse(res.json) as InvoiceExtract;
         else toast.warning(`${res.error} Le document est enregistré : complétez à la main.`);
       } catch {

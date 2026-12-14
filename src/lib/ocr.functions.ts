@@ -5,7 +5,9 @@ import { askVision, parseJsonBlock } from "./ocr.server";
 import { OR_SCAN_MODEL } from "./or-scan-model";
 import { OR_SCAN_PROMPT } from "./or-scan-prompt";
 import { learnSupplierProfile, readDocument } from "./doc-pipeline.server";
-import { needsLinesRecheck, pickRecheck, reviewReasons } from "./purchase-validate";
+import { needsLinesRecheck, pickRecheck, reviewReasons, validatePurchase } from "./purchase-validate";
+import { LINES_RECHECK_PROMPT, PURCHASE_DOC_PROMPT, PURCHASE_VISION_RULES } from "./purchase-prompt";
+import { isScanTagged } from "./doc-pipeline";
 import { isRenaultContext, plausibleMileage, repairOrderRules, restoreRenaultSuffix, sanitizeRepairOrder, type DocKind } from "./doc-rules";
 import { findFrenchPlate } from "./plate";
 import { ctProvenance, isPhotoDataUrl } from "./ct-ocr";
@@ -39,26 +41,6 @@ async function viaPipeline(
   }
   return { ok: true as const, content: JSON.stringify(r.fields), route: r.route, error: "", missing: r.missing, aiCalls: r.aiCalls, visionFirst: !!r.visionFirst, visionFailed: !!r.visionFailed };
 }
-
-/**
- * Consignes de lecture visuelle communes aux documents d'achat (vision d'abord sur photo/scan).
- * Génériques : aucune règle propre à un fournisseur.
- */
-const PURCHASE_VISION_RULES = `LECTURE VISUELLE DES COLONNES (obligatoire) :
-- supplier = raison sociale imprimée en EN-TÊTE (souvent en haut à gauche, près du logo) ; supplier_info = adresse, CP, ville, site web, TVA intracom, SIRET de l'émetteur (en-tête ou pied de page).
-- delivery_note_number : numéro qui suit « (Duplicata de) bon de livraison n° X du JJ/MM/AAAA » ; document_date = la date de CE libellé.
-  Une ligne du tableau « ** BL 123456 DU JJ/MM/AAAA ** » est une référence BL source : mets-la dans secondary_refs, JAMAIS dans delivery_note_number, et ce n'est JAMAIS une ligne article.
-- Pour chaque ligne article : reference (code pièce COMPLET tel qu'imprimé dans sa colonne, sans espaces, zéros et chiffres de tête compris — « 208A09670R » ou « 208 A09670R » se lit 208A09670R, jamais A09670R avec une quantité 208 —, distinct de la désignation : ne retire ni n'absorbe aucune lettre de la désignation), label, quantity (colonne Qté),
-  gross_unit_price (tarif / prix brut HT unitaire si visible), discount_pct (remise %), amount (montant NET HT de la ligne), unit_price (= amount / quantity), vat_pct (taux TVA de la ligne), amount_ttc (si visible).
-- La colonne TVA (ex. 20) n'est JAMAIS la quantité. Ne concatène JAMAIS la remise et un montant (45,00 % puis 109,88 => discount_pct 45, amount 109.88).
-- total_ht, vat_amount, total_ttc : bloc des montants en bas (« Montant HT », « TVA », « Net à payer / TTC »), jamais le total hors remise.
-- or_number / plate : uniquement s'ils sont imprimés ; n'invente jamais d'OR ni d'immatriculation.
-- FACTURE : invoice_number = numéro qui suit « (Duplicata) Facture n° X du JJ/MM/AAAA » ; document_date = la date de CE libellé.
-  Jamais une date de paiement, d'échéance, de règlement ni « L.C.R. » comme document_date ; jamais une date (ex. 10/2026) comme numéro.
-- supplier = nom COMPLET de l'établissement émetteur tel qu'imprimé (ex. enseigne + ville), jamais réduit au nom du groupe.
-- Chaque ligne porte line_kind : "part" (pièce), "fee" (PORT, frais de port, emballage, transport : garde-la avec son montant, elle compte dans les totaux), "info" (ligne d'information).
-  variant_code = code complément imprimé à côté de la référence (ex. « MX3 ») ; il n'est JAMAIS collé à la référence.
-- Ajoute "secondary_refs":[] au JSON. null pour tout champ illisible.`;
 
 export const ocrRepairOrder = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => fileInput.parse(data))
@@ -234,10 +216,12 @@ handwritten_notes : recopie littérale UNIQUEMENT du texte manuscrit réellement
 Mets null pour tout ce qui n'est pas lisible. N'invente aucune ligne, aucun montant.
 ${PURCHASE_VISION_RULES}`;
     const result = await viaPipeline("purchase", prompt, data, "supplier_invoice");
-    if (result.ok) void learnSupplierProfile((parseJsonBlock(result.content)?.["supplier"] as string) ?? null, data.text, result.route);
+    if (result.ok && !isScanTagged(data.text)) void learnSupplierProfile((parseJsonBlock(result.content)?.["supplier"] as string) ?? null, data.text, result.route);
     if (!result.ok) return { ok: false as const, error: result.error, json: "" };
     const parsed = parseJsonBlock(result.content);
     if (!parsed) return { ok: false as const, error: "Document fournisseur illisible : saisissez les informations manuellement.", json: "" };
+    // Fichier lu comme plusieurs documents : lignes regroupées par document et contrôlées séparément (contrat normalisé).
+    if (Array.isArray(parsed["documents"])) return { ok: true as const, error: "", json: JSON.stringify(normalizePurchaseExtract(parsed)) };
     // Filière Renault/Faurie : « R » final de la référence déplacé en tête de désignation (même règle que les commandes et BL).
     if (Array.isArray(parsed["lines"]) && isRenaultContext(typeof parsed["supplier"] === "string" ? parsed["supplier"] : "")) {
       parsed["lines"] = (parsed["lines"] as unknown[]).map((l) => {
@@ -271,44 +255,18 @@ export const ocrPurchaseDocument = createServerFn({ method: "POST" })
       return { ok: true as const, error: "", json: JSON.stringify(norm) };
     }
     const data = { ...input, dataUrl: input.dataUrl! };
-    const prompt = `Tu lis un document d'achat de pièces automobiles (France) : bon de commande, confirmation de commande,
-capture d'écran d'un site fournisseur, bon de livraison (BL) ou facture. Formats et mises en page variés, photo possible.
-Réponds STRICTEMENT en JSON :
-{"doc_kind":"commande|bl|facture|autre|null","supplier":null,"supplier_info":null,"document_number":null,"document_date":null,
-"order_reference":null,"delivery_note_number":null,"invoice_number":null,"or_number":null,"plate":null,"plate_printed":false,
-"customer_or_site":null,
-"lines":[{"reference":null,"label":null,"quantity":null,"unit_price":null,"client_price":null,"amount":null,"delay":null,"isolated_number":null}],
-"total_ht":null,"vat_amount":null,"total_ttc":null,"handwritten_notes":null}
-- supplier : le vendeur qui émet le document (libellés possibles : « Distributeur », « Fournisseur », « Vendeur », en-tête/logo émetteur). JAMAIS le client/garage destinataire.
-- supplier_info : coordonnées de l'ÉMETTEUR uniquement, telles qu'imprimées (en-tête/pied de page) : {"address","postal_code","city","phone","email","website","siret","vat_number"} ; champ absent = omis ; null si rien.
-- order_reference : numéro de commande fournisseur (« Commande n° », « N° de commande »).
-- or_number : numéro d'OR / dossier atelier (« Repère commande », « Votre référence », « Réf. client », « N° OR »), chiffres uniquement.
-  Ne pas confondre avec « N° client » ni « Compte de facturation ». Si ce repère (« Mes références », « Véhicule »…) est une
-  IMMATRICULATION (ex. HG 732 GH), la mettre dans plate avec plate_printed=true et laisser or_number à null.
-- Annotation « Commande *gp747ta // tclass // 50912 » : un segment en forme d'immatriculation (même compacte/minuscule) => plate « GP-747-TA » (plate_printed=true) ;
-  un segment de 5-6 chiffres => or_number ; le texte intermédiaire (modèle, « tclass ») n'est ni OR ni order_reference. « BL 432112 » et « Client 03337 » ne sont JAMAIS l'OR.
-  Sans segment numérique (ex. « Commande *dg893tk // berlingo ») : or_number = null, n'invente jamais d'OR. Ligne « Réf Désignation Qté Brut Remise% Net » : unit_price = NET (ex. 746,96 −23 % => 575,16), jamais le brut ni la remise.
-- Colonnes « Brut / Remise % / Net » : unit_price = prix NET unitaire (ex. brut 101,67, remise 30,00 %, net 71,17 => 71.17) ; jamais le taux de remise ni un montant comme référence.
-  Référence espacée (« A 420 420 62 00 ») => recopiée sans espaces.
-- isolated_number : nombre imprimé SEUL, sans libellé, sur une ligne sous la désignation de l'article (souvent 5 chiffres = dossier atelier). null sinon.
-- lines : une entrée par article (« Réf », « Désignation », « Qté »). unit_price = prix d'achat NET unitaire HT ;
-  client_price = « Prix client », « Prix public », prix catalogue (ne pas le mettre dans unit_price) ; amount = montant net HT de la ligne.
-- plate au format AB-123-CD et plate_printed=true UNIQUEMENT si une immatriculation est réellement imprimée ; sinon plate=null.
-- customer_or_site : nom/adresse du client livré ou facturé (garage destinataire).
-- delay : délai / date de livraison tel qu'écrit. Dates ISO YYYY-MM-DD. Nombres avec un point décimal.
-Mets null pour tout ce qui n'est pas lisible. N'invente aucune ligne, aucun prix, aucune référence.
-${PURCHASE_VISION_RULES}
-Réponds directement avec le JSON compact, sans explication ni raisonnement.`;
+    const prompt = PURCHASE_DOC_PROMPT;
     // Lecture rapide : raisonnement minimal (la sortie était gonflée de 2 à 3,5k jetons de réflexion pour ~500 caractères utiles).
     const result = await viaPipeline("purchase", prompt, data, "supplier_invoice", {
       reasoning_effort: "low",
-      max_tokens: 4000,
+      max_tokens: 6000,
     });
     if (!result.ok) return { ok: false as const, error: result.error, json: "" };
     const parsed = parseJsonBlock(result.content);
     if (!parsed) return { ok: false as const, error: "Document illisible : complétez à la main.", json: "" };
     let norm = normalizePurchaseExtract(parsed);
-    void learnSupplierProfile(norm.supplier ?? null, data.text, result.route);
+    // Couche OCR d'un scan : jamais apprise comme en-tête de fournisseur (texte dégradé, destinataire compris).
+    if (!isScanTagged(data.text)) void learnSupplierProfile(norm.supplier ?? null, data.text, result.route);
     // Passe ciblée vision uniquement si la voie vision a déjà été nécessaire (jamais « par confort »).
     // Vision d'abord : OR/immat déjà demandés dans la passe unique, pas de seconde vision systématique.
     if (result.route === "ai_vision_fallback" && !result.visionFirst && needsIdentifierPass(norm)) {
@@ -319,11 +277,19 @@ Réponds directement avec le JSON compact, sans explication ni raisonnement.`;
     }
     // Relecture ciblée unique (lignes + totaux) : vision nulle, contrôles en échec, total HT absent ou lignes insuffisantes.
     let recheckUsed = false;
-    if (result.visionFirst && data.dataUrl && needsLinesRecheck(norm, !!result.visionFailed)) {
+    // Plusieurs documents dans le fichier : chacun est déjà contrôlé séparément, une relecture « à plat » les mélangerait.
+    const multi = (norm.documents?.length ?? 0) > 1;
+    // PDF à couche texte lu par les règles : relecture visuelle ciblée seulement si la somme des lignes contredit le total HT
+    // (lignes perdues ou colonnes décalées). Retenue uniquement si elle passe les contrôles ; soumise au réglage / budget IA.
+    const rulesTotalMismatch = !result.visionFirst && result.route !== "ai_vision_fallback" && !multi && validatePurchase(norm).suspectFields.includes("total_ht");
+    if (!multi && data.dataUrl && (rulesTotalMismatch || (result.visionFirst && needsLinesRecheck(norm, !!result.visionFailed)))) {
       const re = await askVision(LINES_RECHECK_PROMPT, data.dataUrl, data.filename, "supplier_invoice_recheck", { reasoning_effort: "low", max_tokens: 2500 });
       const p3 = re.ok ? parseJsonBlock(re.content) : null;
       const picked = pickRecheck(norm, p3 ? normalizePurchaseExtract({ ...norm, ...p3, control_alerts: [] }) : null);
-      if (picked.used) { recheckUsed = true; norm = normalizePurchaseExtract(picked.value); }
+      if (picked.used) {
+        recheckUsed = true;
+        norm = normalizePurchaseExtract(rulesTotalMismatch ? { ...picked.value, read_provenance: { source: "ocr_rules", recheck_used: true } } : picked.value);
+      }
     }
     // Fail-closed sur photo : vision en échec ou contrôles toujours en échec => « Lecture à vérifier », sans rattachement auto.
     if (result.visionFirst) {
@@ -336,16 +302,14 @@ Réponds directement avec le JSON compact, sans explication ni raisonnement.`;
       });
       if (reasons.length) return { ok: true as const, error: "", json: JSON.stringify(norm) };
     }
-    if (result.missing.length) {
-      return { ok: false as const, error: `Lecture incomplète (${result.missing.join(", ")}).`, json: JSON.stringify(norm) };
+    // Champs manquants appréciés sur la lecture normalisée (un document unique rendu dans « documents » y est remis à plat).
+    const blankField = (k: string) => { const v = (norm as Record<string, unknown>)[k]; return v == null || v === "" || (Array.isArray(v) && !v.length); };
+    const missing = result.missing.filter((k) => k.includes(".") || blankField(k));
+    if (missing.length) {
+      return { ok: false as const, error: `Lecture incomplète (${missing.join(", ")}).`, json: JSON.stringify(norm) };
     }
     return { ok: true as const, error: "", json: JSON.stringify(norm) };
   });
-
-const LINES_RECHECK_PROMPT = `Relis UNIQUEMENT le tableau des articles et le bloc des montants de ce document d'achat (France).
-Réponds STRICTEMENT en JSON compact : {"lines":[{"line_kind":"part","reference":null,"variant_code":null,"label":null,"quantity":null,"gross_unit_price":null,"discount_pct":null,"amount":null,"unit_price":null,"vat_pct":null,"amount_ttc":null}],"total_ht":null,"vat_amount":null,"total_ttc":null}
-Lis colonne par colonne : Qté, tarif HT, remise %, montant HT, TVA %, TTC. La TVA n'est JAMAIS la quantité ; ne concatène jamais remise et montant ;
-référence et désignation séparées sans perdre de lettre. Les lignes « ** BL … DU … ** » ne sont pas des articles. PORT / frais de port = line_kind "fee" (avec son montant). null si illisible.`;
 
 const IDENT_PROMPT = `Document d'achat de pièces automobiles (France). Lis UNIQUEMENT les identifiants atelier dans les zones
 « Mes références », « Repère », « Repère commande », « Votre référence », « Réf client », « Véhicule », et les petites lignes

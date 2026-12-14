@@ -58,9 +58,19 @@ export const MIN_TEXT_FOR_AI = 60;
 /** En dessous, la « couche texte » d'un PDF n'est pas exploitable : PDF scanné. */
 export const MIN_PDF_TEXT = 200;
 
+/**
+ * Marque posée par le navigateur en tête du texte d'un PDF dont chaque page est une image pleine page (scan de bureau) :
+ * sa couche texte vient de l'OCR du scanner, souvent dégradée. Un tel PDF est lu comme une photo (vision d'abord),
+ * jamais comme un PDF à vraie couche texte.
+ */
+export const PDF_SCAN_TAG = "[[PDF_SCAN_OCR]]";
+export const isScanTagged = (text: string | null | undefined): boolean => (text ?? "").startsWith(PDF_SCAN_TAG);
+export const stripScanTag = (text: string | null | undefined): string => (isScanTagged(text) ? (text ?? "").slice(PDF_SCAN_TAG.length).replace(/^\n/, "") : text ?? "");
+
 export function detectMedia(dataUrl: string | null | undefined, text: string | null | undefined): DocMedia {
   if (!dataUrl) return "none";
   if (dataUrl.startsWith("data:image/")) return "photo";
+  if (dataUrl.startsWith("data:application/pdf") && isScanTagged(text)) return "pdf_scan";
   if (dataUrl.startsWith("data:application/pdf")) return (text ?? "").replace(/\s/g, "").length >= MIN_PDF_TEXT ? "pdf_text" : "pdf_scan";
   return "photo";
 }

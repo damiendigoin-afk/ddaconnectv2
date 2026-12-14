@@ -116,6 +116,11 @@ export function explicitSupplier(text: string): string | null {
   return null;
 }
 
+/** Mots sans valeur pour reconnaître un émetteur : vocabulaire de tout document d'achat et identité du garage destinataire. */
+const PROFILE_NOISE = new Set(["siret", "siren", "commande", "date", "livraison", "adresse", "facturation", "facture", "echeance", "page", "page1", "mail", "atelier", "magasin", "magasinier",
+  "reference", "references", "prix", "client", "piece", "pieces", "stock", "total", "montant", "capital", "sasu", "sarl", "telephone", "code", "numero", "reglement",
+  "damien", "digoin", "automobile", "automobiles", "lalinde", "eugene", "leroy", "castillon", "veyssiere", "cyprien", "garage"]);
+
 /**
  * Le fournisseur explicitement imprimé prime toujours sur les profils appris (hints) :
  * deux agences d'un même groupe (ex. Faurie Sarlat / Bergerac) ne sont jamais confondues.
@@ -139,9 +144,14 @@ export function detectSupplier(text: string, hints: SupplierHint[] = []): string
     const nw = normSupplierName(h.name).split(" ").filter((w) => w.length >= 3 && !GEN.has(w));
     return cities.some((c) => !nw.includes(c)) && nw.some((w) => !norm.includes(` ${w} `));
   };
+  // Un profil appris ne désigne un fournisseur que si un mot distinctif de SON nom est imprimé ; les mots communs à
+  // tous les documents et l'identité du garage destinataire ne comptent jamais dans le score de structure.
+  const anchored = (h: SupplierHint) => [h.name, ...(h.aliases ?? [])]
+    .flatMap((a) => normSupplierName(a).split(" "))
+    .some((w) => w.length >= 3 && !GEN.has(w) && norm.includes(` ${w} `));
   const scored = hints
-    .filter((h) => !otherSite(h))
-    .map((h) => ({ h, score: (h.header_tokens ?? []).filter((t) => toks.has(t)).length }))
+    .filter((h) => !otherSite(h) && anchored(h))
+    .map((h) => ({ h, score: (h.header_tokens ?? []).filter((t) => toks.has(t) && !PROFILE_NOISE.has(t)).length }))
     .filter((x) => x.score >= 3)
     .sort((a, b) => b.score - a.score);
   if (scored.length === 1 || (scored.length > 1 && scored[0]!.score > scored[1]!.score)) return scored[0]!.h.name;
@@ -906,8 +916,26 @@ export function logiwebOrderRules(raw: string): Fields | null {
   };
 }
 
+/**
+ * Section « Références en attente / Reliquat / Reste à livrer » (titre seul sur sa ligne) : ces articles ne sont ni livrés
+ * ni facturés. Les lignes qui suivent sont retirées jusqu'au bloc des totaux, au pied de page ou à un saut de page.
+ */
+const PENDING_HEAD = /^\s*(?:(?:r[ée]f[ée]rences?|pi[èe]ces?|articles?)\s+en\s+(?:attente|reliquat|commande)|reliquats?|reste\s+[àa]\s+livrer)\s*:?\s*$/i;
+const PENDING_END = /\b(?:total|montant|net\s+[àa]\s+payer|port|t\.?v\.?a|paiement|r[èe]glement)\b|\f/i;
+export function dropPendingSections(text: string): string {
+  if (!/en\s+(?:attente|reliquat|commande)|reliquat|reste\s+[àa]\s+livrer/i.test(text)) return text;
+  const out: string[] = [];
+  let skipping = false;
+  for (const row of text.split("\n")) {
+    if (PENDING_HEAD.test(row)) { skipping = true; continue; }
+    if (skipping && PENDING_END.test(row)) skipping = false;
+    if (!skipping) out.push(row);
+  }
+  return out.join("\n");
+}
+
 export function purchaseRules(rawText: string, ctx: RuleContext = {}): Fields {
-  const raw = joinRenaultSuffix(rawText);
+  const raw = dropPendingSections(joinRenaultSuffix(rawText));
   const renault = renaultOrderDetailRules(raw);
   if (renault) return renault;
   const logiweb = logiwebOrderRules(raw);

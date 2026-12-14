@@ -99,7 +99,18 @@ export function isDateLikeNumber(v: string | null | undefined): boolean {
  * Lecture à vérifier (fail-closed) pour une photo / un scan image : vision en échec, contrôles chiffrés en échec
  * après relecture, aucune ligne, ou n° / date de document absents.
  */
-export function reviewReasons(x: X & { invoice_number?: string | null; delivery_note_number?: string | null; document_number?: string | null; document_date?: string | null; supplier?: string | null }, opts: { visionFailed: boolean }): string[] {
+/** Résumé d'un document contenu dans un fichier qui en porte plusieurs (n° / date / total propres). */
+export type DocSummary = { number: string | null; date: string | null; doc_kind: string | null; line_count: number; total_ht: number | null; total_ttc: number | null; ok: boolean };
+const frDate = (d: string | null) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d ?? ""); return m ? `${m[3]}/${m[2]}/${m[1]}` : d; };
+/** Plusieurs documents distincts dans un même fichier : toujours « Lecture à vérifier », jamais traités comme un seul. */
+export function multiDocReason(docs: DocSummary[] | null | undefined): string | null {
+  if (!docs || docs.length < 2) return null;
+  const kind = (k: string | null) => (k === "facture" ? "facture" : k === "bl" ? "BL" : k === "commande" ? "commande" : "document");
+  const one = (d: DocSummary) => `${kind(d.doc_kind)} ${d.number ?? "sans n°"}${d.date ? ` du ${frDate(d.date)}` : ""} (${d.line_count} ligne${d.line_count > 1 ? "s" : ""}${d.total_ht != null ? `, ${eur(d.total_ht)} € HT` : ""})`;
+  return `Ce fichier contient ${docs.length} documents distincts : ${docs.map(one).join(" ; ")} — à contrôler et traiter séparément`;
+}
+
+export function reviewReasons(x: X & { documents?: DocSummary[] | null; invoice_number?: string | null; delivery_note_number?: string | null; document_number?: string | null; document_date?: string | null; supplier?: string | null }, opts: { visionFailed: boolean }): string[] {
   const out: string[] = [];
   if (opts.visionFailed) out.push("Lecture IA impossible : données issues de l'OCR seul");
   const c = validatePurchase(x);
@@ -108,6 +119,8 @@ export function reviewReasons(x: X & { invoice_number?: string | null; delivery_
   if (!(x.invoice_number || x.delivery_note_number || x.document_number)) out.push("N° de document non lu");
   if (!x.document_date) out.push("Date du document non lue");
   if (!x.supplier) out.push("Fournisseur non lu");
+  const multi = multiDocReason(x.documents);
+  if (multi) out.push(multi);
   return out;
 }
 

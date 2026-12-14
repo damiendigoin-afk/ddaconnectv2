@@ -71,7 +71,7 @@ export async function readPurchaseDoc(file: File, onStage?: (s: ReadStage) => vo
         if (text.trim()) res = await ocrPurchaseDocument({ data: { text, filename: usable.name, fallbackOcr: true } }).catch(() => res);
       }
     } else {
-      const text = await localDocText(usable, usable.name);
+      const text = await localDocText(usable, usable.name, undefined, { tagScan: true });
       tm.image_prepare_ms = Date.now() - t0;
       onStage?.("vision");
       const tv = Date.now();

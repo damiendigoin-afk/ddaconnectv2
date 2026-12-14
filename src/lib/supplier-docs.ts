@@ -8,6 +8,7 @@ import { extensionOf, rejectReason } from "@/lib/documents";
 import { dedupeDocs } from "@/lib/receipt-lines";
 import { docSupplierSignals, resolveSupplier } from "@/lib/supplier-identify";
 import { uploadWithRetry } from "@/lib/storage-retry";
+import { recipientSiteConflict } from "@/lib/recipient-site";
 
 export const SUPPLIER_DOC_TYPE = "facture_fournisseur";
 const BUCKET = "dda-media";
@@ -43,6 +44,8 @@ export type InvoiceLine = {
   line_kind?: "part" | "fee";
   /** Code complément / variante imprimé à côté de la référence (ex. MX3), sans altérer la référence. */
   variant_code?: string | null;
+  /** N° du document d'origine quand le fichier en contient plusieurs. */
+  source_document?: string | null;
 };
 
 export type SupplierInfo = { address?: string | null; postal_code?: string | null; city?: string | null; phone?: string | null; email?: string | null; website?: string | null; siret?: string | null; vat_number?: string | null };
@@ -94,6 +97,12 @@ export type InvoiceExtract = {
   /** Lecture photo non fiable (vision en échec / contrôles en échec) : aucun rattachement ni rapprochement automatique. */
   requires_review?: boolean;
   review_reasons?: string[];
+  /** Repère client imprimé, recopié en entier (jamais réduit à ses chiffres). */
+  customer_reference?: string | null;
+  /** Fichier contenant plusieurs documents : résumé de chacun (lignes au premier niveau, marquées source_document). */
+  documents?: { number: string | null; date: string | null; doc_kind: string | null; line_count: number; total_ht: number | null; total_ttc: number | null; ok: boolean }[];
+  /** Références listées « en attente / reliquat » : ni livrées ni facturées, jamais des lignes. */
+  pending_refs?: string[];
 };
 
 export type SupplierDoc = {
@@ -193,6 +202,16 @@ export async function uploadSupplierDoc(opts: {
   const prep = await (opts.prepared ?? prepareSupplierDocFile({ file: opts.file, siteId: opts.siteId, docType: opts.docType }));
   if (prep.existing) return prep.existing;
   const { contentHash, path, reused } = prep;
+  // Destinataire imprimé ≠ garage de classement (boîte e-mail ou site actif) : signalé « à vérifier », jamais réaffecté ni
+  // rattaché automatiquement. Lecture des garages non bloquante : sans elle, aucun signalement.
+  if (opts.siteId && opts.extracted.customer_or_site && (opts.docType ?? SUPPLIER_DOC_TYPE) === SUPPLIER_DOC_TYPE) {
+    const { data: sites } = await supabase.from("sites").select("id,code,name,legal_name,city,postal_code,contact_email,email_from_name").eq("active", true);
+    const conflict = recipientSiteConflict(opts.extracted.customer_or_site, opts.siteId, sites ?? []);
+    if (conflict) {
+      const reasons = [...new Set([...(opts.extracted.review_reasons ?? []), conflict])];
+      opts = { ...opts, extracted: { ...opts.extracted, requires_review: true, review_reasons: reasons, supplier_id: null } };
+    }
+  }
   // Identification du fournisseur dès l'import : fiche existante sûre => rattachement immédiat.
   // Lecture à vérifier : jamais de rattachement automatique (confirmation utilisateur obligatoire).
   if (!opts.extracted.supplier_id && opts.extracted.supplier && !opts.extracted.requires_review) {

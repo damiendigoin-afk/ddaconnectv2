@@ -4,7 +4,8 @@
  *  - PDF scanné / image : OCR classique local (Tesseract.js, français).
  * Jamais bloquant : en cas d'échec renvoie "" et le serveur décide de la suite.
  */
-import { extractPdfText } from "./pdf-text";
+import { PDF_SCAN_TAG } from "./doc-pipeline";
+import { extractPdfText, isScannedPdf } from "./pdf-text";
 
 type TWorker = {
   recognize: (img: HTMLCanvasElement) => Promise<{ data: { text: string } }>;
@@ -126,6 +127,8 @@ export async function localDocText(
   name = "document",
   /** Photo : relance une 2e passe OCR (binarisée, texte épars) si la 1re lecture est insuffisante. */
   retry?: (text: string) => boolean,
+  /** tagScan : signale au serveur un PDF scanné dont la couche texte vient de l'OCR du scanner (lecture visuelle d'abord). */
+  opts: { tagScan?: boolean } = {},
 ): Promise<string> {
   try {
     const blob = typeof src === "string" ? await (await fetch(src)).blob() : src;
@@ -133,7 +136,10 @@ export async function localDocText(
     if (isPdf) {
       const file = blob instanceof File ? blob : new File([blob], name, { type: "application/pdf" });
       const native = await pdfText(file);
-      if (native.replace(/\s/g, "").length >= 40) return native.slice(0, 40000);
+      if (native.replace(/\s/g, "").length >= 40) {
+        const scanned = opts.tagScan ? await isScannedPdf(file).catch(() => false) : false;
+        return scanned ? `${PDF_SCAN_TAG}\n${native}`.slice(0, 40000) : native.slice(0, 40000);
+      }
       return (await scannedPdfText(file)).slice(0, 40000);
     }
     if (!blob.type.startsWith("image/")) return "";

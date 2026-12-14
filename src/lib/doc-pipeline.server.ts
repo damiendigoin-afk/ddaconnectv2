@@ -2,7 +2,7 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 import { fingerprint, journalLocal, readBudget, runPaidAi, type PaidAiResult } from "./ai-usage.server";
-import { detectMedia, runDocPipeline, visionFirstForKind, type PipelineResult } from "./doc-pipeline";
+import { detectMedia, runDocPipeline, stripScanTag, visionFirstForKind, type PipelineResult } from "./doc-pipeline";
 import { headerTokens, type DocKind, type Fields, type SupplierHint } from "./doc-rules";
 import { askVision, parseJsonBlock, VISION_MODEL } from "./ocr.server";
 import { RENAULT_AI_PROMPT } from "./renault-order";
@@ -64,11 +64,11 @@ export async function learnSupplierProfile(supplier: string | null | undefined, 
 }
 
 export async function readDocument(input: ReadDocInput): Promise<PipelineResult> {
-  const text = (input.text ?? "").slice(0, 20000);
+  const text = stripScanTag(input.text).slice(0, 20000);
   const ctx = input.kind === "purchase" ? { suppliers: await supplierHints() } : {};
   const fp = await fingerprint(input.feature, text || input.dataUrl?.slice(0, 5000) || "");
   return runDocPipeline(
-    { kind: input.kind, text, hasImage: !!input.dataUrl, media: detectMedia(input.dataUrl, text), ctx, visionFirst: input.forceVisionFirst ?? (visionFirstForKind(input.kind) && !input.bench) },
+    { kind: input.kind, text, hasImage: !!input.dataUrl, media: detectMedia(input.dataUrl, input.text), ctx, visionFirst: input.forceVisionFirst ?? (visionFirstForKind(input.kind) && !input.bench) },
     {
       fallbackEnabled: async () => (await readBudget()).fallbackAiEnabled,
       logLocal: (route, missing) =>

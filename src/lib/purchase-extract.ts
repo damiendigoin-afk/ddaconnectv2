@@ -4,7 +4,7 @@
  */
 import { findFrenchPlate } from "@/lib/plate";
 import type { InvoiceExtract, InvoiceLine, SupplierInfo } from "@/lib/supplier-docs";
-import { classifyLineKind, isDateLikeNumber, validatePurchase } from "@/lib/purchase-validate";
+import { classifyLineKind, isDateLikeNumber, multiDocReason, validatePurchase, type DocSummary } from "@/lib/purchase-validate";
 import { isRenaultContext, restoreRenaultSuffix } from "@/lib/doc-rules";
 
 type Raw = Record<string, unknown> & Partial<Record<"doc_kind"|"document_number"|"document_date"|"delivery_note_number"|"invoice_number"|"invoice_date"|"plate"|"plate_printed"|"customer_or_site"|"total_ht"|"vat_amount"|"total_ttc"|"handwritten_notes"|"lines"|"quantity"|"qty"|"qte"|"qty_ordered"|"amount"|"net_amount"|"line_total_ht"|"montant_net"|"net_unit_price"|"unit_net_price"|"client_price"|"public_price"|"list_price"|"unit_price"|"price"|"expected_unit_cost_ht"|"discount_pct", unknown>>;
@@ -50,7 +50,7 @@ const close = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.02, Math.a
  * PA unitaire attendu : le montant net de ligne (÷ quantité) prime sur un « prix client / public ».
  * Si la somme des montants nets est cohérente avec le total HT, elle fait foi.
  */
-type NormLine = InvoiceLine & { client_price?: number | null; isolated_number?: string | null; _info?: boolean; _alert?: string };
+type NormLine = InvoiceLine & { source_document?: string | null; client_price?: number | null; isolated_number?: string | null; _info?: boolean; _alert?: string };
 const fr = (n: number) => n.toFixed(2).replace(".", ",");
 
 /**
@@ -109,6 +109,7 @@ function normLine(l: Raw): NormLine {
     delay: pick(l, ["delay", "delivery", "delivery_info", "availability"]),
     isolated_number: str(l["isolated_number"]),
     client_price: clientPrice,
+    ...(str(l["source_document"]) ? { source_document: str(l["source_document"]) } : {}),
     ...(implausible ? { _alert: `quantité ${q} × prix lu ${fr(num(l.unit_price ?? l.price ?? l["prix_unitaire"] ?? l["pu"] ?? l.expected_unit_cost_ht) ?? 0)} incompatible avec le montant ${fr(amount ?? 0)} : quantité, référence et prix à vérifier` } : {}),
   };
   const kind = classifyLineKind({ ...base, line_kind: str(l["line_kind"]) });
@@ -126,13 +127,100 @@ function supplierInfo(v: unknown): SupplierInfo | null {
   return Object.keys(out).length ? out : null;
 }
 
+
+const refKey = (v: unknown) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+/** Article d'une section « en attente / reliquat » : ni livré ni facturé, jamais une ligne du document. */
+const PENDING_KIND = /^(pending|attente|en_attente|reliquat|backorder|non_livre)$/i;
+function dropPending(lines: Raw[], pendingRefs: unknown): Raw[] {
+  const pend = new Set((Array.isArray(pendingRefs) ? pendingRefs : []).map(refKey).filter(Boolean));
+  return lines.filter((l) => {
+    if (PENDING_KIND.test(str(l["line_kind"]) ?? "") || l["pending"] === true) return false;
+    // Référence listée « en attente » et lue sans montant ni prix : c'est l'article en attente, pas une ligne facturée.
+    const priced = num(l.amount ?? l.net_amount ?? l.line_total_ht ?? l.montant_net) != null || num(l.unit_price ?? l.price ?? l.net_unit_price) != null;
+    return !(pend.size && !priced && pend.has(refKey(l["reference"] ?? l["ref"])));
+  });
+}
+const keepLine = (l: NormLine) => (l.reference || l.label) && !(l as { _info?: boolean })._info;
+const sumOrNull = (vals: (number | null)[]) => (vals.length && vals.every((v) => v != null) ? Math.round((vals as number[]).reduce((a, b) => a + b, 0) * 100) / 100 : null);
+const KIND_LABEL: Record<string, string> = { facture: "Facture", bl: "BL", commande: "Commande" };
+
+/**
+ * Fichier contenant plusieurs documents (lecture `documents:[{…, lines}]`) : les pages portant le même numéro sont
+ * regroupées, chaque document est contrôlé séparément (lignes ↔ son propre total HT), puis les lignes sont remises
+ * au premier niveau avec leur document d'origine. Jamais de somme silencieuse de deux factures en une seule.
+ * Idempotent : au second passage `documents` ne porte plus de lignes et est conservé tel quel.
+ */
+function flattenDocuments(o: Raw): { o: Raw; docs: DocSummary[]; alerts: string[]; suspect: number[] } {
+  const arr = (Array.isArray(o["documents"]) ? o["documents"] : []).filter((d): d is Raw => !!d && typeof d === "object");
+  if (!arr.some((d) => Array.isArray(d["lines"]))) {
+    const docs = arr.map((d) => ({ number: str(d["number"]), date: str(d["date"]), doc_kind: str(d["doc_kind"]), line_count: num(d["line_count"]) ?? 0, total_ht: num(d["total_ht"]), total_ttc: num(d["total_ttc"]), ok: d["ok"] === true }));
+    return { o: { ...o, lines: dropPending(rows(o), o["pending_refs"]) }, docs: docs.length > 1 ? docs : [], alerts: [], suspect: [] };
+  }
+  type G = { number: string | null; date: string | null; kind: string | null; lines: Raw[]; ht: number | null; vat: number | null; ttc: number | null };
+  const groups: G[] = [];
+  for (const d of arr) {
+    const number = pick(d, ["document_number", "invoice_number", "delivery_note_number"]);
+    const key = refKey(number);
+    // Page sans numéro lisible : suite du document précédent.
+    const g = (key ? groups.find((x) => refKey(x.number) === key) : groups[groups.length - 1]) ?? (groups[groups.push({ number, date: null, kind: null, lines: [], ht: null, vat: null, ttc: null }) - 1]!);
+    g.date ??= pick(d, ["document_date", "invoice_date"]);
+    g.kind ??= str(d.doc_kind);
+    g.lines.push(...dropPending(rows(d), d["pending_refs"]));
+    g.ht = num(d.total_ht) ?? g.ht;
+    g.vat = num(d.vat_amount) ?? g.vat;
+    g.ttc = num(d.total_ttc) ?? g.ttc;
+  }
+  // Champs d'en-tête portés par les documents (émetteur, destinataire, repère) : remontés s'ils manquent au premier niveau.
+  const lifted: Raw = {};
+  for (const k of ["supplier", "supplier_info", "customer_or_site", "customer_reference", "handwritten_notes", "order_reference", "or_number", "plate", "plate_printed"]) {
+    if (o[k] == null || o[k] === "" || o[k] === false) { const v = arr.map((d) => d[k]).find((x) => x != null && x !== "" && x !== false); if (v !== undefined) lifted[k] = v; }
+  }
+  const { documents: _d, ...rest } = o;
+  const top = rows(o);
+  if (groups.length <= 1) {
+    const g = groups[0];
+    if (!g) return { o: rest, docs: [], alerts: [], suspect: [] };
+    const k = g.kind ?? str(o.doc_kind);
+    return { o: { ...rest, ...lifted, doc_kind: k, lines: top.length ? top : g.lines, document_number: str(o.document_number) ?? g.number, document_date: str(o.document_date) ?? g.date,
+      ...(k === "facture" ? { invoice_number: str(o.invoice_number) ?? g.number } : {}), ...(k === "bl" ? { delivery_note_number: str(o.delivery_note_number) ?? g.number } : {}),
+      total_ht: num(o.total_ht) ?? g.ht, vat_amount: num(o.vat_amount) ?? g.vat, total_ttc: num(o.total_ttc) ?? g.ttc }, docs: [], alerts: [], suspect: [] };
+  }
+  const docs: DocSummary[] = [];
+  const alerts: string[] = [];
+  const suspect: number[] = [];
+  const lines: Raw[] = [];
+  let offset = 0;
+  groups.forEach((g, gi) => {
+    const tag = g.number ?? `n° ${gi + 1}`;
+    const kept = g.lines.map((l) => ({ raw: l, n: normLine(l) })).filter((x) => keepLine(x.n));
+    const check = validatePurchase({ lines: kept.map((x) => x.n), total_ht: g.ht, vat_amount: g.vat, total_ttc: g.ttc });
+    const name = `${KIND_LABEL[g.kind ?? ""] ?? "Document"} ${tag}`;
+    alerts.push(...check.alerts.map((a) => `${name} — ${a}`));
+    if (g.ht == null && kept.length) alerts.push(`${name} — total HT non lu`);
+    suspect.push(...check.suspectLines.map((i) => i + offset));
+    docs.push({ number: g.number, date: g.date, doc_kind: g.kind, line_count: kept.length, total_ht: g.ht, total_ttc: g.ttc, ok: check.ok && g.ht != null });
+    lines.push(...kept.map((x) => ({ ...x.raw, source_document: tag })));
+    offset += kept.length;
+  });
+  const kinds = [...new Set(groups.map((g) => g.kind).filter(Boolean))];
+  return {
+    o: { ...rest, ...lifted, doc_kind: kinds.length === 1 ? kinds[0] : str(o.doc_kind), lines, document_number: groups.map((g) => g.number).filter(Boolean).join(" + ") || null, document_date: groups.map((g) => g.date).find(Boolean) ?? null,
+      invoice_number: null, invoice_date: null, delivery_note_number: null, total_ht: sumOrNull(groups.map((g) => g.ht)), vat_amount: sumOrNull(groups.map((g) => g.vat)), total_ttc: sumOrNull(groups.map((g) => g.ttc)) },
+    docs, alerts, suspect,
+  };
+}
+
+/** Code alphanumérique d'un seul tenant (« KMHB15126TW05 ») : repère client à garder entier, jamais réduit à ses chiffres. */
+const isMixedCode = (v: string) => !/\s/.test(v.trim()) && /\d[A-Za-z]+\d/.test(v);
+
 export function normalizePurchaseExtract(input: unknown): InvoiceExtract {
-  const o = (input && typeof input === "object" ? input : {}) as Raw;
+  const multi = flattenDocuments((input && typeof input === "object" ? input : {}) as Raw);
+  const o = multi.o;
   const rawLines = rows(o);
   // Lignes d'information (« ** BL … DU … ** ») : jamais des articles.
   // Filière Renault/Faurie : « R » final de la référence déplacé en tête de désignation (lecture IA comprise).
   const renaultCtx = isRenaultContext([o["supplier"], o["distributor"], o["distributeur"], o["vendor"], o["seller"], o["template"]].map((v) => str(v) ?? "").join(" "));
-  let lines = rawLines.map(normLine).map((l) => restoreRenaultSuffix(l, renaultCtx)).filter((l) => (l.reference || l.label) && !(l as { _info?: boolean })._info);
+  let lines = rawLines.map(normLine).map((l) => restoreRenaultSuffix(l, renaultCtx)).filter(keepLine);
   const totalHt = num(o.total_ht);
 
   // Cohérence globale : si les montants nets somment au total HT, ils fixent le PA unitaire.
@@ -163,6 +251,7 @@ export function normalizePurchaseExtract(input: unknown): InvoiceExtract {
     if (!v) continue;
     const p = findFrenchPlate(v);
     if (p) { refPlate ??= p; continue; }
+    if (isMixedCode(v)) continue;
     orRaw ??= v;
   }
   let orNumber = digits(orRaw);
@@ -199,12 +288,19 @@ export function normalizePurchaseExtract(input: unknown): InvoiceExtract {
   if (!orNumber && orNumbers.length) orNumber = orNumbers[0]!;
   const lineAlerts = lines.flatMap((l, i) => (l._alert ? [{ i, text: `Ligne ${i + 1}${l.reference ? ` (${l.reference})` : ""} : ${l._alert}` }] : []));
   const outLines = lines.map(({ client_price: _c, isolated_number: _i, _info: _f, _alert: _a, ...l }) => l);
-  const check = validatePurchase({ lines: outLines, total_ht: totalHt, vat_amount: num(o.vat_amount), total_ttc: num(o.total_ttc), shipping_ht: num(o["shipping_ht"]) });
+  // Plusieurs documents : chaque total est déjà contrôlé avec ses propres lignes ; le cumul ne désigne aucune ligne fautive.
+  const isMulti = multi.docs.length > 1;
+  const check = validatePurchase({ lines: outLines, total_ht: isMulti ? null : totalHt, vat_amount: isMulti ? null : num(o.vat_amount), total_ttc: isMulti ? null : num(o.total_ttc), shipping_ht: num(o["shipping_ht"]) });
   const prevAlerts = Array.isArray(o["control_alerts"]) ? (o["control_alerts"] as unknown[]).map((v) => String(v)) : [];
-  const alerts = [...new Set([...prevAlerts, ...lineAlerts.map((a) => a.text), ...check.alerts])];
+  const alerts = [...new Set([...prevAlerts, ...multi.alerts, ...lineAlerts.map((a) => a.text), ...check.alerts])];
   // Lignes déjà signalées lors d'un passage précédent : le repère reste tant que le document compte autant de lignes.
   const prevSuspect = prevAlerts.length && Array.isArray(o["suspect_lines"]) ? (o["suspect_lines"] as unknown[]).filter((v): v is number => typeof v === "number" && v >= 0 && v < outLines.length) : [];
-  const suspectLines = [...new Set([...prevSuspect, ...lineAlerts.map((a) => a.i), ...check.suspectLines])].sort((a, b) => a - b);
+  const suspectLines = [...new Set([...prevSuspect, ...multi.suspect.filter((i) => i < outLines.length), ...lineAlerts.map((a) => a.i), ...check.suspectLines])].sort((a, b) => a - b);
+  const multiReason = multiDocReason(multi.docs);
+  const prevReasons = o["requires_review"] === true && Array.isArray(o["review_reasons"]) ? (o["review_reasons"] as unknown[]).map(String) : [];
+  const reasons = [...new Set([...prevReasons, ...(multiReason ? [multiReason] : [])])];
+  const customerRef = str(o["customer_reference"]);
+  const pendingRefs = Array.isArray(o["pending_refs"]) ? [...new Set((o["pending_refs"] as unknown[]).map((v) => str(v)).filter((v): v is string => !!v))].slice(0, 60) : [];
   const prov = o["read_provenance"] && typeof o["read_provenance"] === "object" ? (o["read_provenance"] as InvoiceExtract["read_provenance"]) : null;
   return {
     doc_kind: kind,
@@ -232,7 +328,10 @@ export function normalizePurchaseExtract(input: unknown): InvoiceExtract {
     shipping_label: str(o["shipping_label"]),
     total_ttc: num(o.total_ttc),
     handwritten_notes: str(o.handwritten_notes),
-    ...(o["requires_review"] === true ? { requires_review: true, review_reasons: Array.isArray(o["review_reasons"]) ? (o["review_reasons"] as unknown[]).map(String) : [] } : {}),
+    ...(o["requires_review"] === true || multiReason ? { requires_review: true, review_reasons: reasons } : {}),
+    ...(customerRef ? { customer_reference: customerRef } : {}),
+    ...(multi.docs.length > 1 ? { documents: multi.docs } : {}),
+    ...(pendingRefs.length ? { pending_refs: pendingRefs } : {}),
     ...(str(o["expected_delivery_date"]) ? { expected_delivery_date: str(o["expected_delivery_date"]) } : {}),
     ...(str(o["vehicle_label"]) ? { vehicle_label: str(o["vehicle_label"]) } : {}),
     ...(str(o["template"]) ? { template: str(o["template"]) } : {}),
