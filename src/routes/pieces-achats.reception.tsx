@@ -21,6 +21,7 @@ import { getSupplierDoc, prepareSupplierDocFile, updateSupplierDoc, uploadSuppli
 import { ensureSupplierByName } from "@/lib/suppliers";
 import { docSupplierId } from "@/lib/supplier-identify";
 import { DocSupplierLink } from "@/components/parts/DocSupplierLink";
+import { DocOriginalButton } from "@/components/parts/DocOriginalButton";
 import { isOverReceipt } from "@/lib/parts-rules";
 import { blankReceiptLine, lineAnomalies, receiptLinesFromDoc } from "@/lib/receipt-lines";
 import { requestedDossier } from "@/lib/parts-site";
@@ -191,11 +192,15 @@ function PendingOrderList({ onPick, onDoc }: { onPick: (id: string) => void; onD
         if (it.kind === "doc") {
           const d = it.doc;
           return (
-            <button key={it.key} type="button" data-testid="feed-bl" className="block w-full rounded-xl border-2 border-border bg-card p-3 text-left text-sm" onClick={() => onDoc(d)}>
+            <div key={it.key} data-testid="feed-bl" className="rounded-xl border-2 border-border bg-card p-3 text-left text-sm">
+              {/* Deux boutons distincts, jamais imbriqués : la carte ouvre la réception, le lien ouvre seulement le fichier d'origine. */}
+              <button type="button" data-testid="feed-bl-open" className="block w-full text-left" onClick={() => onDoc(d)}>
               <div className="flex justify-between gap-2"><b>{it.suppliers?.name ?? "Fournisseur à préciser"}</b><span className="flex gap-1"><Badge tone="brand">{d.from_mail ? "BL reçu par e-mail" : "BL reçu"}</Badge>{d.extracted.requires_review ? <Badge tone="warn">À vérifier</Badge> : null}</span></div>
               <div className="text-xs text-muted-foreground">{siteName(d.site_id)} · {docMarker(d.extracted)} · {formatWorkshopDateTime(d.received_at)}</div>
               <OrderLinesCompact docLines lines={docOrderLines(d.extracted)} />
-            </button>
+              </button>
+              <DocOriginalButton doc={d} className="mt-2" />
+            </div>
           );
         }
         if (it.kind === "mail") {
@@ -303,6 +308,7 @@ export function DocMatch({ doc, onOrder, onNoOrder, onCancel }: { doc: SupplierD
   return (
     <div className="card-surface space-y-3 p-4">
       <p className="text-xs font-extrabold uppercase text-muted-foreground">Document lu : {doc.file_name}</p>
+      <DocOriginalButton doc={doc} />
       <SiteMismatchAlert docSite={guessDocumentSite(docSiteText(x), sites)} />
       <div className="text-xs space-y-1">
         {x.supplier ? <><p>Fournisseur lu : <b>{x.supplier}</b>{sup && sup.name !== x.supplier ? <> → fiche <b>{sup.name}</b></> : null}</p><DocSupplierLink extracted={x} docId={doc.id} /></> : <p>Fournisseur : <b>{sup?.name ?? "non lu"}</b></p>}
@@ -653,6 +659,7 @@ function ReceiptForm({ mode, initialOrder, doc, onDone }: { mode: "order" | "phy
   return (
     <div className="card-surface space-y-3 p-4">
       <p className="text-xs font-extrabold uppercase text-muted-foreground">Réception sur {site ? siteName(site) : "?"}{doc ? ` · BL ${doc.file_name}` : ""}</p>
+      {doc ? <DocOriginalButton doc={doc} /> : null}
       {mode === "order" && !orderId ? (
         <div className="space-y-2">
           <p className="text-xs font-bold uppercase text-muted-foreground">Commandes en attente</p>

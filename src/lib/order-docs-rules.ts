@@ -38,3 +38,8 @@ export function orderLinkPatch(doc: { linked_kind: string | null; linked_id: str
 export function canDeleteStorageObject(path: string, referencingDocIds: string[]): boolean {
   return isStoragePath(path) && referencingDocIds.length === 0;
 }
+
+/** Libellé du bouton d'accès au fichier d'origine : PDF reconnu par le type ou l'extension, sinon photo / autre fichier. */
+export function docOriginalLabel(mimeType: string | null | undefined, fileName: string | null | undefined): "Voir le PDF" | "Voir l’original" {
+  return /pdf/i.test(mimeType ?? "") || /\.pdf$/i.test((fileName ?? "").trim()) ? "Voir le PDF" : "Voir l’original";
+}
