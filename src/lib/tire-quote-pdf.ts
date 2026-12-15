@@ -46,6 +46,27 @@ const ICE = rgb(0.13, 0.42, 0.72);
 
 type Rgb = ReturnType<typeof rgb>;
 
+/**
+ * Densités de mise en page, de la plus aérée à la plus serrée. Le document retient la première qui tient sur
+ * UNE page A4 (contenu mesuré, désignations complètes) ; seuls espacements et corps du titre changent, jamais
+ * le contenu. Si aucune ne suffit (désignation hors norme), la plus serrée est paginée.
+ */
+type Density = {
+  headGap: number; infoGap: number; bandH: number; bandGap: number; cardTop: number; labelY: number;
+  title: number; lineH: number; rowGap: number; minRow: number;
+  /** Lignes du pied de carte, depuis le bas : total, libellé total, montage, PU HT, PU TTC, tarif de référence. */
+  foot: readonly [number, number, number, number, number, number];
+  footH: number; footStatusH: number; mention: number;
+};
+const DENSITIES: readonly Density[] = [
+  { headGap: 14, infoGap: 20, bandH: 17, bandGap: 6, cardTop: 36, labelY: 18, title: 11, lineH: 12, rowGap: 16, minRow: 96,
+    foot: [10, 20, 33, 44, 55, 66], footH: 67, footStatusH: 77, mention: 108 },
+  { headGap: 10, infoGap: 12, bandH: 15, bandGap: 4, cardTop: 31, labelY: 16, title: 10.5, lineH: 11, rowGap: 9, minRow: 84,
+    foot: [9, 19, 31, 41, 51, 61], footH: 61, footStatusH: 71, mention: 84 },
+  { headGap: 8, infoGap: 9, bandH: 14, bandGap: 3, cardTop: 28, labelY: 15, title: 9.5, lineH: 10, rowGap: 6, minRow: 76,
+    foot: [8, 17.5, 28, 37.5, 47, 56.5], footH: 56, footStatusH: 66, mention: 78 },
+];
+
 function euro(v: number | null | undefined): string {
   if (v == null) return "—";
   return `${Number(v).toFixed(2).replace(".", ",")} €`;
@@ -192,7 +213,7 @@ function offerFor(offers: SevenOffer[], tier: string, season: string): SevenOffe
   );
 }
 
-/** Document client A4 : hauteur mesurée et pages supplémentaires selon les désignations. */
+/** Document client A4 : densité choisie pour tenir sur une page (contenu mesuré) ; pages supplémentaires seulement si une désignation hors norme l'impose. */
 export async function buildTireQuotePdf(
   header: TireQuotePdfHeader,
   offers: SevenOffer[],
@@ -272,7 +293,59 @@ export async function buildTireQuotePdf(
 
   const rows = Math.ceil(info.length / 2);
   const infoH = rows * 22 + 10;
-  let y = A4.h - headH - 5 - 14 - infoH;
+
+  /* --------------------- Plan des cartes et densité ---------------------- */
+  const cardW = (innerW - 12) / 2;
+  type ContentLine = { text: string; font: PDFFont; size: number; color: Rgb };
+  type Cell = { offer: SevenOffer | null; x: number; width: number; label: string; color: Rgb; icon: "sun" | "snow" | null };
+  const contentFor = (o: SevenOffer | null, width: number, dens: Density): ContentLine[] => {
+    const lines: ContentLine[] = [];
+    const add = (text: string, font: PDFFont, size: number, color: Rgb) => {
+      lines.push(...wrap(font, text, size, width - 24).map((text) => ({ text, font, size, color })));
+    };
+    add(o?.available ? [o.brand, o.model].filter(Boolean).join(" ") || "—" : o?.brand || "—", bold, dens.title, o?.available ? INK : GREY);
+    if (o && isFaurieOffer(o)) {
+      const ref = faurieOfferRef(o);
+      if (ref) add(`Réf. Renault : ${ref}`, regular, 8, GREY);
+    }
+    add(o?.available
+      ? [o.size, [o.loadIndex, o.speedIndex].filter(Boolean).join("")].filter(Boolean).join(" ")
+      : o?.unavailableReason || "Non disponible", regular, 8, GREY);
+    return lines;
+  };
+  // Pied de carte : une seule ligne en plus (tarif de référence ou « non calculable ») ; le badge remise est en tête de carte.
+  const footerFor = (cells: { offer: SevenOffer | null }[], dens: Density) =>
+    cells.some((c) => c.offer && offerDiscountStatus(c.offer)) ? dens.footStatusH : dens.footH;
+  const seasons = [
+    { key: "ete", label: "ÉTÉ", color: SUN, icon: "sun" as const },
+    { key: "quatre_saisons", label: "4 SAISONS", color: ICE, icon: "snow" as const },
+  ];
+  const hiddenEntries = hiddenEntrySlots(offers);
+  const specs: { label: string; band: Rgb; cells: Cell[] }[] = [];
+  for (const tier of TIERS) {
+    const cells = seasons.flatMap((season, i) => {
+      const o = offerFor(offers, tier.key, season.key);
+      if (tier.key === "entree" && (!o || hiddenEntries.has(o.slot))) return [];
+      return [{ offer: o, x: M + i * (cardW + 12), width: cardW, label: season.label, color: season.color, icon: season.icon }];
+    });
+    if (cells.length) specs.push({ label: tier.label, band: tier.band, cells });
+  }
+  const extra = offers.find((o) => o.kind === "identique");
+  if (extra) specs.push({ label: "MARQUE DEMANDÉE", band: BLACK, cells: [{ offer: extra, x: M, width: innerW,
+    label: extra.title || "MARQUE DEMANDÉE", color: GREY, icon: null }] });
+  const remiseNote = discountNote(clientVisibleOffers(offers));
+  const mentionTop = (dens: Density) => dens.mention + (remiseNote ? 10 : 0);
+  const fitsOnePage = (dens: Density) => {
+    let yy = A4.h - headH - 5 - dens.headGap - infoH - dens.infoGap;
+    for (const spec of specs) {
+      const n = Math.max(...spec.cells.map((c) => contentFor(c.offer, c.width, dens).length));
+      yy -= dens.bandH + dens.bandGap + Math.max(dens.minRow, dens.cardTop + n * dens.lineH + footerFor(spec.cells, dens)) + dens.rowGap;
+    }
+    return yy + dens.rowGap - 6 >= mentionTop(dens);
+  };
+  const d = DENSITIES.find(fitsOnePage) ?? DENSITIES[DENSITIES.length - 1]!;
+
+  let y = A4.h - headH - 5 - d.headGap - infoH;
   page.drawRectangle({
     x: M,
     y,
@@ -290,12 +363,10 @@ export async function buildTireQuotePdf(
     draw(page, pair[1], x, ry - 10, { font: bold, size: 10.5, maxWidth: colW - 24 });
   });
 
-  y -= 20;
+  y -= d.infoGap;
 
   /* ------------------------- Cartes par gamme ---------------------------- */
-  const cardW = (innerW - 12) / 2;
-  const bandH = 17;
-  const lineH = 12;
+  const { bandH, lineH } = d;
   const bottomLimit = 70; // reserve footer + breathing room on every page
   const continuationTop = A4.h - 66;
   const quotePages: PDFPage[] = [page];
@@ -306,106 +377,75 @@ export async function buildTireQuotePdf(
     drawRight(page, dimension, rightX, A4.h - 38, { font: regular, size: 9 });
     y = continuationTop;
   };
-  type ContentLine = { text: string; font: PDFFont; size: number; color: Rgb };
-  const contentFor = (o: SevenOffer | null, width: number): ContentLine[] => {
-    const lines: ContentLine[] = [];
-    const add = (text: string, font: PDFFont, size: number, color: Rgb) => {
-      lines.push(...wrap(font, text, size, width - 24).map((text) => ({ text, font, size, color })));
-    };
-    add(o?.available ? [o.brand, o.model].filter(Boolean).join(" ") || "—" : o?.brand || "—", bold, 11, o?.available ? INK : GREY);
-    if (o && isFaurieOffer(o)) {
-      const ref = faurieOfferRef(o);
-      if (ref) add(`Réf. Renault : ${ref}`, regular, 8, GREY);
-    }
-    add(o?.available
-      ? [o.size, [o.loadIndex, o.speedIndex].filter(Boolean).join("")].filter(Boolean).join(" ")
-      : o?.unavailableReason || "Non disponible", regular, 8, GREY);
-    return lines;
-  };
-  // Pied de carte : prix unitaire TTC ajouté ; badge remise + tarif de référence seulement si une remise existe.
-  const footerFor = (cells: { offer: SevenOffer | null }[]) => {
-    const kinds = cells.map((c) => (c.offer ? offerDiscountStatus(c.offer)?.kind : undefined));
-    return kinds.some((k) => k === "discount" || k === "none") ? 93 : kinds.includes("unavailable") ? 76 : 67;
-  };
   const drawCard = (o: SevenOffer | null, lines: ContentLine[], x: number, width: number, height: number,
     label: string, color: Rgb, icon: "sun" | "snow" | null, final: boolean) => {
     const top = y;
     const bottom = top - height;
     page.drawRectangle({ x, y: bottom, width, height, color: PAPER, borderColor: LIGHT, borderWidth: 0.8 });
     page.drawRectangle({ x, y: bottom, width: 3, height, color });
-    if (icon === "sun") drawSun(page, x + 20, top - 15, 4, color);
-    if (icon === "snow") drawSnowflake(page, x + 20, top - 15, 5, color);
-    draw(page, label, x + (icon ? 30 : 12), top - 18, { font: bold, size: 8.5, color });
-    lines.forEach((line, index) => draw(page, line.text, x + 12, top - 36 - index * lineH, line));
+    if (icon === "sun") drawSun(page, x + 20, top - d.labelY + 3, 4, color);
+    if (icon === "snow") drawSnowflake(page, x + 20, top - d.labelY + 3, 5, color);
+    const labelX = x + (icon ? 30 : 12);
+    draw(page, label, labelX, top - d.labelY, { font: bold, size: 8.5, color });
+    lines.forEach((line, index) => draw(page, line.text, x + 12, top - d.cardTop - index * lineH, line));
     if (!final) return;
     if (o?.available) {
       const pl = offerPriceLines(o);
       const status = offerDiscountStatus(o);
-      if (status?.kind === "discount") {
-        const badgeW = bold.widthOfTextAtSize(status.label, 8) + 10;
-        page.drawRectangle({ x: x + 12, y: bottom + 77, width: badgeW, height: 13, color: YELLOW });
-        draw(page, status.label, x + 17, bottom + 80.5, { font: bold, size: 8 });
-      } else if (status?.kind === "none") draw(page, status.label, x + 12, bottom + 79, { font: regular, size: 7.5, color: GREY });
-      if (status && status.kind !== "unavailable")
-        draw(page, `Tarif de référence ${euro(status.referenceTtc)} TTC / pneu`, x + 12, bottom + 67, { font: regular, size: 7.5, color: GREY });
-      else if (status) draw(page, status.label, x + 12, bottom + 65.5, { font: regular, size: 7, color: GREY });
-      draw(page, `Prix unitaire TTC / pneu : ${euro(unitSellTtc(o))}`, x + 12, bottom + 55, { font: bold, size: 8.5 });
-      draw(page, `${UNIT_HT_LABEL} : ${euro(pl.unitSellHt)}`, x + 12, bottom + 44, { font: bold, size: 8.5 });
+      const [fTotal, fTotalLabel, fMount, fHt, fTtc, fRef] = d.foot;
+      if (status && status.kind !== "unavailable") {
+        // Remise en tête de carte, à droite de la saison : aucune hauteur supplémentaire.
+        const isBadge = status.kind === "discount";
+        const font = isBadge ? bold : regular;
+        const room = x + width - 12 - (labelX + bold.widthOfTextAtSize(safe(label), 8.5) + 8) - (isBadge ? 10 : 0);
+        let size = isBadge ? 8 : 7.5;
+        while (size > 5.5 && font.widthOfTextAtSize(safe(status.label), size) > room) size -= 0.5;
+        const w = font.widthOfTextAtSize(safe(status.label), size);
+        if (isBadge) {
+          page.drawRectangle({ x: x + width - 12 - w - 10, y: top - d.labelY - 3.5, width: w + 10, height: 13, color: YELLOW });
+          draw(page, status.label, x + width - 17 - w, top - d.labelY, { font, size });
+        } else draw(page, status.label, x + width - 12 - w, top - d.labelY, { font, size, color: GREY });
+        draw(page, `Tarif de référence ${euro(status.referenceTtc)} TTC / pneu`, x + 12, bottom + fRef, { font: regular, size: 7.5, color: GREY });
+      } else if (status) draw(page, status.label, x + 12, bottom + fRef, { font: regular, size: 7, color: GREY });
+      draw(page, `Prix unitaire TTC / pneu : ${euro(unitSellTtc(o))}`, x + 12, bottom + fTtc, { font: bold, size: 8.5 });
+      draw(page, `${UNIT_HT_LABEL} : ${euro(pl.unitSellHt)}`, x + 12, bottom + fHt, { font: bold, size: 8.5 });
       draw(page, `Montage (main-d'oeuvre) : ${pl.mountTtc == null ? "non paramétré" : `${euro(pl.mountTtc)} TTC`}`,
-        x + 12, bottom + 33, { font: regular, size: 7.5, color: GREY });
-      draw(page, `Total TTC ${header.quantity} pneu${header.quantity > 1 ? "s" : ""}`, x + 12, bottom + 20, { font: regular, size: 7.5, color: GREY });
-      draw(page, "+ montage", x + 12, bottom + 10, { font: regular, size: 7.5, color: GREY });
-      drawRight(page, euro(o.totalTtc), x + width - 12, bottom + 10, { font: bold, size: 15 });
+        x + 12, bottom + fMount, { font: regular, size: 7.5, color: GREY });
+      draw(page, `Total TTC ${header.quantity} pneu${header.quantity > 1 ? "s" : ""}`, x + 12, bottom + fTotalLabel, { font: regular, size: 7.5, color: GREY });
+      draw(page, "+ montage", x + 12, bottom + fTotal, { font: regular, size: 7.5, color: GREY });
+      drawRight(page, euro(o.totalTtc), x + width - 12, bottom + fTotal, { font: bold, size: 15 });
     } else {
-      drawRight(page, "Indisponible", x + width - 12, bottom + 12, { font: bold, size: 10, color: GREY });
+      drawRight(page, "Indisponible", x + width - 12, bottom + d.foot[0] + 2, { font: bold, size: 10, color: GREY });
     }
   };
-  const drawRow = (label: string, band: Rgb, cells: {
-    offer: SevenOffer | null; x: number; width: number; label: string; color: Rgb; icon: "sun" | "snow" | null;
-  }[]) => {
-    const remaining = cells.map((cell) => ({ ...cell, lines: contentFor(cell.offer, cell.width) }));
+  const drawRow = (label: string, band: Rgb, cells: Cell[]) => {
+    const remaining = cells.map((cell) => ({ ...cell, lines: contentFor(cell.offer, cell.width, d) }));
     let continuation = false;
-    const footH = footerFor(cells);
+    const footH = footerFor(cells, d);
     while (remaining.some((cell) => cell.lines.length)) {
-      const fullH = Math.max(96, 36 + Math.max(...remaining.map((c) => c.lines.length)) * lineH + footH);
-      if (y - bandH - 6 - fullH < bottomLimit && y !== continuationTop) nextPage();
-      const capacity = Math.max(1, Math.floor((y - bottomLimit - bandH - 6 - 36 - footH) / lineH));
+      const fullH = Math.max(d.minRow, d.cardTop + Math.max(...remaining.map((c) => c.lines.length)) * lineH + footH);
+      if (y - bandH - d.bandGap - fullH < bottomLimit && y !== continuationTop) nextPage();
+      const capacity = Math.max(1, Math.floor((y - bottomLimit - bandH - d.bandGap - d.cardTop - footH) / lineH));
       const count = Math.min(capacity, Math.max(...remaining.map((c) => c.lines.length)));
-      const rowH = Math.max(96, 36 + count * lineH + footH);
+      const rowH = Math.max(d.minRow, d.cardTop + count * lineH + footH);
       page.drawRectangle({ x: M, y: y - bandH, width: innerW, height: bandH, color: band });
       page.drawRectangle({ x: M, y: y - bandH, width: 4, height: bandH, color: YELLOW });
-      draw(page, `${label}${continuation ? " - SUITE" : ""}`, M + 12, y - bandH + 4.5, { font: bold, size: 8, color: PAPER });
-      y -= bandH + 6;
+      draw(page, `${label}${continuation ? " - SUITE" : ""}`, M + 12, y - bandH + (bandH - 8) / 2 + 1, { font: bold, size: 8, color: PAPER });
+      y -= bandH + d.bandGap;
       for (const cell of remaining) {
         if (!cell.lines.length) continue;
         const part = cell.lines.splice(0, count);
         drawCard(cell.offer, part, cell.x, cell.width, rowH, cell.label, cell.color, cell.icon, cell.lines.length === 0);
       }
-      y -= rowH + 16;
+      y -= rowH + d.rowGap;
       if (remaining.some((cell) => cell.lines.length)) { nextPage(); continuation = true; }
     }
   };
-  const seasons = [
-    { key: "ete", label: "ÉTÉ", color: SUN, icon: "sun" as const },
-    { key: "quatre_saisons", label: "4 SAISONS", color: ICE, icon: "snow" as const },
-  ];
-  const hiddenEntries = hiddenEntrySlots(offers);
-  for (const tier of TIERS) {
-    const cells = seasons.flatMap((season, i) => {
-      const o = offerFor(offers, tier.key, season.key);
-      if (tier.key === "entree" && (!o || hiddenEntries.has(o.slot))) return [];
-      return [{ offer: o, x: M + i * (cardW + 12), width: cardW, label: season.label, color: season.color, icon: season.icon }];
-    });
-    if (cells.length) drawRow(tier.label, tier.band, cells);
-  }
-  const extra = offers.find((o) => o.kind === "identique");
-  if (extra) drawRow("MARQUE DEMANDÉE", BLACK, [{ offer: extra, x: M, width: innerW,
-    label: extra.title || "MARQUE DEMANDÉE", color: GREY, icon: null }]);
+  for (const spec of specs) drawRow(spec.label, spec.band, spec.cells);
 
   /* ------------------------------- Mentions ------------------------------ */
-  const remiseNote = discountNote(clientVisibleOffers(offers));
-  if (y < (remiseNote ? 110 : 100)) nextPage();
-  y = Math.min(y, remiseNote ? 118 : 108);
+  if (y + d.rowGap - 6 < mentionTop(d)) nextPage();
+  y = Math.min(y, mentionTop(d));
   page.drawLine({ start: { x: M, y: y - 2 }, end: { x: rightX, y: y - 2 }, thickness: 1, color: BLACK });
   y -= 16;
   draw(page, `Totaux TTC ${MOUNT_LABEL} compris. Prix unitaire HT par pneu hors montage.`, M, y, { font: bold, size: 9.5 });

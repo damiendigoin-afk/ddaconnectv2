@@ -10,7 +10,7 @@ import { GROUP_LABEL } from "@/lib/sites";
 export function TopBarSpacer({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const hidden = pathname === "/" || pathname.startsWith("/auth");
-  return <div className={hidden ? undefined : "pt-10"}>{children}</div>;
+  return <div className={hidden ? undefined : "pt-10 print:pt-0"}>{children}</div>;
 }
 
 /** Barre haute persistante : accès direct à l'accueil depuis n'importe quel écran. */
@@ -19,7 +19,7 @@ export function TopBar() {
   const hidden = pathname === "/" || pathname.startsWith("/auth");
   if (hidden) return null;
   return (
-    <div className="fixed inset-x-0 top-0 z-50 h-10 border-b border-border bg-brand text-brand-foreground">
+    <div className="fixed inset-x-0 top-0 z-50 h-10 border-b print:hidden border-border bg-brand text-brand-foreground">
       <div className="mx-auto flex h-10 max-w-4xl items-center gap-2 px-3">
         <Link
           to="/"

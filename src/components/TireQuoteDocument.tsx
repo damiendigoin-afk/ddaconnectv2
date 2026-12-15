@@ -52,6 +52,8 @@ export function TireQuoteDocument({
 
   return (
     <div className="mx-auto max-w-[210mm] bg-white p-8 text-[10pt] text-black print:p-0">
+      {/* Une page A4 portrait sans réglage manuel : format et marges fixés par le document. */}
+      <style>{"@page { size: A4 portrait; margin: 10mm; }"}</style>
       <header className="flex items-start justify-between gap-4 border-b-4 border-black pb-2">
         <div>
           <img
@@ -106,8 +108,8 @@ export function TireQuoteDocument({
 
       <table className="mt-3 w-full table-fixed border-collapse text-[9pt]">
         <colgroup>
-          <col className="w-[15%]" /><col className="w-[29%]" /><col className="w-[14%]" />
-          <col className="w-[15%]" /><col className="w-[13%]" /><col className="w-[14%]" />
+          <col className="w-[13%]" /><col className="w-[27%]" /><col className="w-[12%]" />
+          <col className="w-[23%]" /><col className="w-[11%]" /><col className="w-[14%]" />
         </colgroup>
         <thead>
           <tr className="bg-neutral-100">
@@ -173,15 +175,15 @@ export function TireQuoteDocument({
 function DiscountLines({ offer }: { offer: SevenOffer }) {
   const status = offerDiscountStatus(offer);
   if (!status) return null;
-  if (status.kind === "unavailable") return <div className="mt-1 text-[7.5pt] font-normal">{status.label}</div>;
+  if (status.kind === "unavailable") return <div className="text-[7.5pt] font-normal leading-tight">{status.label}</div>;
   return (
     <>
       {status.kind === "discount" ? (
-        <div className="mt-1 inline-block bg-[#ffcc00] px-1 text-[8pt] font-bold [print-color-adjust:exact]">{status.label}</div>
+        <div className="inline-block bg-[#ffcc00] px-1 text-[8pt] font-bold leading-tight [print-color-adjust:exact]">{status.label}</div>
       ) : (
-        <div className="mt-1 text-[7.5pt] font-normal">{status.label}</div>
+        <div className="text-[7.5pt] font-normal leading-tight">{status.label}</div>
       )}
-      <div className="text-[7.5pt] font-normal">Tarif de référence {euro(status.referenceTtc)} TTC / pneu</div>
+      <div className="text-[7.5pt] font-normal leading-tight">Tarif de référence {euro(status.referenceTtc)} TTC / pneu</div>
     </>
   );
 }

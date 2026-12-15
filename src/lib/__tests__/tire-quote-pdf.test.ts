@@ -8,6 +8,7 @@ import { PDFDocument } from "pdf-lib";
 import ddaRenaultLogo from "@/assets/dda-renault-logo.jpeg.asset.json";
 import { buildTireQuotePdf, type TireQuotePdfHeader } from "@/lib/tire-quote-pdf";
 import type { SevenOffer } from "@/lib/tires";
+import { offerDiscountStatus } from "@/lib/tire-quote-display";
 import { mkdirSync, writeFileSync } from "node:fs";
 
 const header: TireQuotePdfHeader = {
@@ -115,14 +116,14 @@ describe("maquette PDF devis pneus", () => {
     expect(Math.round(height)).toBe(842);
   });
 
-  it("pagine avec la 7e offre marque demandée et conserve son texte", async () => {
+  it("conserve la 7e offre marque demandée et son texte, sans page inutile", async () => {
     mockLogoFetch();
     const blob = await buildTireQuotePdf(
       { ...header, requestedBrand: "Michelin" },
       [seventh, ...six],
     );
     const doc = await PDFDocument.load(await blob.arrayBuffer());
-    expect(doc.getPageCount()).toBe(2);
+    expect(doc.getPageCount()).toBeLessThanOrEqual(2);
     expect(await pdfText(await blob.arrayBuffer())).toContain("MARQUE DEMAND");
   });
 
@@ -274,5 +275,99 @@ describe("prix de vente unitaire HT par pneu", () => {
     expect(text).toContain("360,77");
     expect(text).not.toContain("99,99");
     expect(text).not.toContain("33,33");
+  });
+});
+
+describe("une seule page A4 avec remises individuelles (régression : 2 pages depuis le % remise)", () => {
+  const sites = [
+    { id: "s1", code: "castillon", name: "Garage Castillon", legal_name: "SAS GARAGE CASTILLON", address: "Route de Bergerac", postal_code: "24220", city: "Saint-Cyprien", phone: "05 53 00 00 00", contact_email: "contact@garagecastillon.fr" },
+    { id: "s2", code: "dda", name: "D.D.A. Lalinde", legal_name: "SAS DAMIEN DIGOIN AUTOMOBILES", address: "27 avenue Eugène Le Roy", postal_code: "24150", city: "Lalinde", phone: "05 53 00 00 01", contact_email: "contact@dda-lalinde.fr" },
+  ] as unknown as NonNullable<TireQuotePdfHeader["site"]>[];
+  const longModel = "225/45 R19 96W C A A 69 EAGLE F1 ASYMMETRIC 6 XL FP MFS RUNFLAT";
+  const slots = ["haut_ete", "haut_quatre_saisons", "milieu_ete", "milieu_quatre_saisons", "entree_ete", "entree_quatre_saisons"];
+  /** Six offres vendables : prix distincts, entrée strictement moins chère que le milieu. */
+  function sixWith(over: (i: number) => Partial<SevenOffer>): SevenOffer[] {
+    return slots.map((slot, i) => {
+      const unit = 150 - Math.floor(i / 2) * 25 - (i % 2);
+      return offer(slot, { brand: "Goodyear", model: longModel, unitSellHt: unit, tiresHt: unit * 2, totalTtc: unit * 2.4 + 40.8, ...over(i) });
+    });
+  }
+  const cases: Record<string, SevenOffer[]> = {
+    // Remise différente par offre, référence Faurie imprimée sur chaque carte.
+    faurie: sixWith((i) => ({ supplier: "faurie", supplierRef: `77117003${i}0`, referenceUnitHt: 190 - i * 7, referenceSource: "tarif catalogue Faurie AutoConnect" })),
+    districash: sixWith((i) => ({ supplier: "districash", referenceUnitHt: 200 - i * 9, referenceSource: "tarif de vente public Districash" })),
+    centralepneus: sixWith((i) => ({ supplier: "centralepneus", referenceUnitHt: 180 - i * 5, referenceSource: "tarif public Districash" })),
+    // Top Prix : sources mêlées, avec remise, sans remise et référence indisponible.
+    "top prix": sixWith((i) => i % 3 === 0
+      ? { supplier: "faurie", supplierRef: `77117003${i}0`, referenceUnitHt: 190, referenceSource: "tarif catalogue Faurie AutoConnect" }
+      : i % 3 === 1 ? { supplier: "districash", referenceUnitHt: 60, referenceSource: "tarif de vente public Districash" } : { supplier: "centralepneus" }),
+    "sans référence": sixWith(() => ({ supplier: "local" })),
+  };
+
+  async function layout(bytes: ArrayBuffer) {
+    const realFetch = globalThis.fetch;
+    vi.unstubAllGlobals();
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes) }).promise;
+    const content = await (await doc.getPage(1)).getTextContent();
+    const items = content.items.flatMap((i) => ("str" in i && i.str.trim() ? [{ str: i.str, x: i.transform[4] as number, y: i.transform[5] as number, w: i.width }] : []));
+    const pages = doc.numPages;
+    await doc.destroy();
+    vi.stubGlobal("fetch", realFetch);
+    return { pages, items, text: items.map((i) => i.str).join(" ").replace(/\s+/g, " ") };
+  }
+
+  for (const [name, offers] of Object.entries(cases)) {
+    for (const site of sites) {
+      it(`${name} — ${site.name} : 6 propositions, désignations longues, 1 page sans débordement`, async () => {
+        mockLogoFetch();
+        const blob = await buildTireQuotePdf({ ...header, site, requestedBrand: "Goodyear", customerName: "Société Exemple Transports et Fils", vehicleLabel: "Renault Mégane E-Tech" }, offers);
+        if (process.env["TIRE_QUOTE_CAPTURE"] === "1") {
+          mkdirSync("/tmp/browser/tire-onepage", { recursive: true });
+          const { createElement } = await import("react");
+          const { renderToStaticMarkup } = await import("react-dom/server");
+          const { TireQuoteDocument } = await import("@/components/TireQuoteDocument");
+          writeFileSync(`/tmp/browser/tire-onepage/${name.replace(/\W+/g, "-")}-${site.code}.html`, renderToStaticMarkup(createElement(TireQuoteDocument, {
+            header: { ...header, site, requestedBrand: "Goodyear", customerName: "Société Exemple Transports et Fils", vehicleLabel: "Renault Mégane E-Tech" }, offers })));
+          writeFileSync(`/tmp/browser/tire-onepage/${name.replace(/\W+/g, "-")}-${site.code}.pdf`, new Uint8Array(await blob.arrayBuffer()));
+        }
+        const { pages, items, text } = await layout(await blob.arrayBuffer());
+        expect(pages).toBe(1);
+        // Rien de perdu : désignation complète, prix TTC et total de chaque offre.
+        expect(text.match(/RUNFLAT/g)).toHaveLength(6);
+        expect(text.match(/Prix unitaire TTC \/ pneu/g)).toHaveLength(6);
+        expect(text.match(/Total TTC 2 pneus/g)).toHaveLength(6);
+        expect(text).toContain("Société Exemple Transports et Fils");
+        expect(text).toContain("Devis valable 15 jours");
+        for (const o of offers) {
+          const st = offerDiscountStatus(o)!;
+          expect(text).toContain(st.label);
+          if (st.kind !== "unavailable") expect(text).toContain(`Tarif de référence ${st.referenceTtc.toFixed(2).replace(".", ",")} € TTC / pneu`);
+          if (o.supplier === "faurie") expect(text).toContain(`Réf. Renault : ${o.supplierRef}`);
+        }
+        // Aucun débordement : marges de page, pied de page, et colonne de gauche qui n'empiète pas sur celle de droite.
+        const mid = 595.28 / 2;
+        for (const it of items) {
+          expect(it.x).toBeGreaterThanOrEqual(36);
+          expect(it.x + it.w).toBeLessThanOrEqual(595.28 - 36 + 2);
+          if (it.y > 30) expect(it.y).toBeGreaterThan(36);
+          if (it.y > 125 && it.y < 600 && it.x < mid - 20) expect(it.x + it.w).toBeLessThanOrEqual(mid - 6);
+        }
+        // Aucune ligne de texte superposée à une autre dans une même carte.
+        const body = items.filter((it) => it.y > 125 && it.y < 600);
+        for (const a of body) for (const b of body) {
+          if (a === b || Math.abs(a.y - b.y) >= 5) continue;
+          expect(a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5).toBe(true);
+        }
+      });
+    }
+  }
+
+  it("remises individuelles : chaque carte porte son propre pourcentage", async () => {
+    mockLogoFetch();
+    const { text } = await layout(await (await buildTireQuotePdf(header, cases["districash"]!)).arrayBuffer());
+    const pcts = new Set(cases["districash"]!.map((o) => offerDiscountStatus(o)!.label));
+    expect(pcts.size).toBe(6);
+    for (const label of pcts) expect(text.match(new RegExp(label.replace(/[%]/g, "%"), "g"))).toHaveLength(1);
   });
 });
