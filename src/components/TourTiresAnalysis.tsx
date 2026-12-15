@@ -6,7 +6,7 @@ import { tourTireAnalysisError } from "@/lib/tour-tire-analysis-error";
 
 import { AppShell } from "@/components/AppShell";
 import { TireTreadOverlay } from "@/components/TireTreadOverlay";
-import { estimatedAnalysisProgress, replacementRecommendation, TOUR_TIRE_KEYS, type TourTireKey } from "@/lib/tour-tire-analysis";
+import { estimatedAnalysisProgress, replacementRecommendation, TOUR_TIRE_ANALYSIS_DEADLINE_MS, TOUR_TIRE_KEYS, type TourTireKey } from "@/lib/tour-tire-analysis";
 import { EXPERIMENTAL_DEPTH_NOTICE, zoneLabels, type TireStepResult } from "@/lib/tire-step";
 import { autoStatusFromResult, TIRE_STATUS_LABEL, type TireEditState, type TireStatus } from "@/lib/tour-tire-correction";
 import {
@@ -17,6 +17,14 @@ import {
 export type TourTiresRun =
   | { ok: true; results: Record<TourTireKey, TireStepResult>; proof?: Partial<Record<TourTireKey, { mainPhotoUrl?: string | null }>> }
   | { ok: false; error: string; reason?: TourTireFailureReason | null; fallbackLabel?: string | null };
+
+/** Contrôle d'une analyse en cours : annulation réseau et signal « résultat complet reçu » (avant enregistrement). */
+export type TourTiresRunControl = { signal: AbortSignal; onReceived: () => void };
+
+const STOP_MESSAGE: Record<"timeout" | "operator", string> = {
+  timeout: `L’analyse automatique n’a pas répondu en ${TOUR_TIRE_ANALYSIS_DEADLINE_MS / 1000} secondes.`,
+  operator: "Analyse automatique interrompue à votre demande.",
+};
 
 export type TourTiresManualPhoto = { label: string; url: string };
 export type TourTiresManual = {
@@ -32,7 +40,7 @@ export type TourTiresManual = {
 type Props = {
   plate: string;
   tourId: string;
-  run: (force: boolean, opts?: { fallback: true }) => Promise<TourTiresRun>;
+  run: (force: boolean, opts?: { fallback: true }, control?: TourTiresRunControl) => Promise<TourTiresRun>;
   /** Contrôle manuel proposé dès que l'analyse automatique échoue. */
   manual?: TourTiresManual;
   onValidate: (results: Partial<Record<TourTireKey, TireStepResult>>) => Promise<void>;
@@ -42,7 +50,7 @@ type Props = {
     initial: Partial<Record<TourTireKey, TireEditState>>;
     proof: Partial<Record<TourTireKey, { mainPhotoUrl?: string | null }>>;
     /** Relance IA volontaire : ne doit rien enregistrer. */
-    rerun: () => Promise<TourTiresRun>;
+    rerun: (control?: TourTiresRunControl) => Promise<TourTiresRun>;
     onSave: (edits: Partial<Record<TourTireKey, TireEditState>>) => Promise<{ missingReason?: TourTireKey[] } | void>;
   };
 };
@@ -61,20 +69,56 @@ function TourTiresInitial({ plate, tourId, run, onValidate, onBack, manual }: Pr
   const [proof, setProof] = useState<Partial<Record<TourTireKey, { mainPhotoUrl?: string | null }>>>({});
   const inFlight = useRef(false);
   const started = useRef(false);
+  // Chaque lancement porte un numéro : une réponse dont le numéro n'est plus courant est ignorée.
+  const seq = useRef(0);
+  const live = useRef<{ abort: AbortController; tick: number; deadline: number } | null>(null);
+
+  function release() {
+    const l = live.current; live.current = null;
+    if (l) { window.clearInterval(l.tick); window.clearTimeout(l.deadline); }
+    inFlight.current = false;
+    return l;
+  }
+
+  /** Délai dépassé ou clic « Saisie manuelle » : requête annulée, réponse tardive neutralisée, formulaire manuel immédiat. */
+  function stop(why: "timeout" | "operator") {
+    if (!live.current) return;
+    seq.current += 1;
+    release()?.abort.abort();
+    setReason(why); setError(STOP_MESSAGE[why]); setFallbackLabel(null);
+    setState(manual ? "manual" : "error");
+  }
 
   async function launch(force: boolean, fallback = false) {
     if (inFlight.current) return;
     inFlight.current = true;
+    const mine = ++seq.current;
     setState("running"); setError(""); setProgress(4); setReason(null); setFallbackLabel(null);
     const t0 = Date.now();
-    const timer = window.setInterval(() => setProgress(estimatedAnalysisProgress(Date.now() - t0)), 350);
+    const abort = new AbortController();
+    const onDeadline = () => { if (seq.current === mine) stop("timeout"); };
+    live.current = {
+      abort,
+      tick: window.setInterval(() => setProgress(estimatedAnalysisProgress(Date.now() - t0)), 350),
+      deadline: window.setTimeout(onDeadline, TOUR_TIRE_ANALYSIS_DEADLINE_MS),
+    };
+    const control: TourTiresRunControl = {
+      signal: abort.signal,
+      // Résultat complet reçu à temps : l'enregistrement dispose à son tour du même délai, jamais d'attente sans fin.
+      onReceived: () => {
+        const l = live.current; if (seq.current !== mine || !l) return;
+        window.clearTimeout(l.deadline); l.deadline = window.setTimeout(onDeadline, TOUR_TIRE_ANALYSIS_DEADLINE_MS);
+      },
+    };
     try {
-      const r = fallback ? await run(false, { fallback: true }) : await run(force);
+      const r = fallback ? await run(false, { fallback: true }, control) : await run(force, undefined, control);
+      if (seq.current !== mine) return;
       if (!r.ok) { setError(r.error || "Analyse IA impossible."); setReason(r.reason ?? "other"); setFallbackLabel(r.fallbackLabel ?? null); setState("error"); return; }
       setResults(r.results); setProof(r.proof ?? {}); setProgress(100); setState("review");
     } catch (e) {
+      if (seq.current !== mine) return;
       setError(tourTireAnalysisError(e)); setReason("unavailable"); setState("error");
-    } finally { window.clearInterval(timer); inFlight.current = false; }
+    } finally { if (seq.current === mine) release(); }
   }
 
   // Déclenchement automatique, une seule fois, à l'ouverture (clic « Terminer le tour »).
@@ -104,7 +148,10 @@ function TourTiresInitial({ plate, tourId, run, onValidate, onBack, manual }: Pr
             <h2 className="font-extrabold uppercase">Analyse IA en cours</h2>
             <div className="h-3 overflow-hidden rounded-full bg-secondary"><div className="h-full bg-brand transition-all" style={{ width: `${progress}%` }} /></div>
             <p className="text-sm font-bold">{progress} % estimé</p>
-            <p className="text-xs text-muted-foreground">Les 12 photos des quatre roues sont analysées ensemble.</p>
+            <p className="text-xs text-muted-foreground">Les 12 photos des quatre roues sont analysées ensemble. Sans réponse en {TOUR_TIRE_ANALYSIS_DEADLINE_MS / 1000} secondes, la saisie manuelle s’ouvre automatiquement.</p>
+            {manual ? (
+              <Button onClick={() => stop("operator")} className="h-auto min-h-12 w-full whitespace-normal rounded-xl bg-brand px-4 py-4 text-base font-extrabold uppercase text-brand-foreground">Saisie manuelle</Button>
+            ) : null}
           </section>
         ) : null}
         {state === "error" ? (
@@ -225,7 +272,7 @@ function ManualTires({ tourId, manual, reason, onCancel }: { tourId: string; man
     <>
       <section className="card-surface space-y-1 p-4">
         <h2 className="font-extrabold uppercase">Contrôle manuel des 4 pneus</h2>
-        <p className="text-sm">L’analyse automatique n’a pas abouti. Indiquez pour chaque roue ce que vous avez réellement contrôlé : rien n’est prérempli ni déduit des photos.</p>
+        <p className="text-sm">{reason === "operator" ? "Vous avez choisi la saisie manuelle." : reason === "timeout" ? STOP_MESSAGE.timeout : "L’analyse automatique n’a pas abouti."} Vos photos sont conservées. Indiquez pour chaque roue ce que vous avez réellement contrôlé : rien n’est prérempli ni déduit des photos.</p>
         {loadError ? <p className="text-sm font-bold text-status-watch">{loadError}</p> : null}
       </section>
       {TOUR_TIRE_KEYS.map((key) => {
@@ -287,6 +334,16 @@ function TourTiresEdit({ plate, tourId, onBack, edit }: Props & { edit: NonNulla
   const [busy, setBusy] = useState<"" | "ai" | "save">("");
   const [error, setError] = useState("");
   const [missing, setMissing] = useState<TourTireKey[]>([]);
+  const aiSeq = useRef(0);
+  const aiLive = useRef<{ abort: AbortController; deadline: number } | null>(null);
+
+  /** Relance trop longue ou interrompue : valeurs affichées inchangées, écran de nouveau modifiable. */
+  function stopAi(why: "timeout" | "operator") {
+    const l = aiLive.current; if (!l) return;
+    aiLive.current = null; aiSeq.current += 1;
+    window.clearTimeout(l.deadline); l.abort.abort();
+    setBusy(""); setError(`${STOP_MESSAGE[why]} Les valeurs affichées sont inchangées : corrigez-les manuellement.`);
+  }
 
   function patch(key: TourTireKey, p: Partial<TireEditState>) {
     setRows((all) => { const cur = all[key]; return cur ? { ...all, [key]: { ...cur, ...p } } : all; });
@@ -302,8 +359,11 @@ function TourTiresEdit({ plate, tourId, onBack, edit }: Props & { edit: NonNulla
     if (busy) return;
     if (!window.confirm("Relancer l’analyse IA ? Les valeurs affichées seront remplacées (rien n’est enregistré avant validation).")) return;
     setBusy("ai"); setError("");
+    const mine = ++aiSeq.current; const abort = new AbortController();
+    aiLive.current = { abort, deadline: window.setTimeout(() => { if (aiSeq.current === mine) stopAi("timeout"); }, TOUR_TIRE_ANALYSIS_DEADLINE_MS) };
     try {
-      const r = await edit.rerun();
+      const r = await edit.rerun({ signal: abort.signal, onReceived: () => {} });
+      if (aiSeq.current !== mine) return;
       if (!r.ok) { setError(r.error || "Analyse IA impossible."); return; }
       setRows((all) => {
         const next = { ...all };
@@ -311,8 +371,10 @@ function TourTiresEdit({ plate, tourId, onBack, edit }: Props & { edit: NonNulla
         return next;
       });
       setProof((p) => ({ ...p, ...(r.proof ?? {}) }));
-    } catch (e) { setError(tourTireAnalysisError(e)); }
-    finally { setBusy(""); }
+    } catch (e) { if (aiSeq.current === mine) setError(tourTireAnalysisError(e)); }
+    finally {
+      if (aiSeq.current === mine) { const l = aiLive.current; aiLive.current = null; if (l) window.clearTimeout(l.deadline); setBusy(""); }
+    }
   }
 
   async function save() {
@@ -376,6 +438,9 @@ function TourTiresEdit({ plate, tourId, onBack, edit }: Props & { edit: NonNulla
         <button disabled={!!busy} onClick={() => void rerun()} className="flex w-full items-center justify-center gap-2 rounded-xl border-2 border-border bg-card px-4 py-3 text-sm font-bold uppercase disabled:opacity-50">
           {busy === "ai" ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Relancer l’analyse IA
         </button>
+        {busy === "ai" ? (
+          <button onClick={() => stopAi("operator")} className="min-h-12 w-full rounded-xl bg-brand px-4 py-4 text-base font-extrabold uppercase text-brand-foreground">Saisie manuelle</button>
+        ) : null}
         <button disabled={busy === "save"} onClick={onBack} className="w-full rounded-xl border-2 border-border px-4 py-3 text-sm font-bold uppercase">Retour sans enregistrer</button>
       </div>
     </AppShell>

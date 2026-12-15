@@ -36,6 +36,9 @@ export function replacementRecommendation(rows: Partial<Record<TourTireKey, Tire
   return { quantity: 0, axles: [], label: "Aucun remplacement par essieu recommandé" };
 }
 
+/** Délai dur de l'analyse groupée côté écran : au-delà, bascule immédiate en saisie manuelle. */
+export const TOUR_TIRE_ANALYSIS_DEADLINE_MS = 5_000;
+
 export function estimatedAnalysisProgress(elapsedMs: number): number {
   if (elapsedMs <= 0) return 4;
   return Math.min(95, Math.round(4 + 91 * (1 - Math.exp(-elapsedMs / 7_000))));

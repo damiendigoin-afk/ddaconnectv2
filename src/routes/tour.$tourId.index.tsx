@@ -17,7 +17,7 @@ import { TechnicalControlCard } from "@/components/TechnicalControlCard";
 import { TireLabelCard } from "@/components/TireLabelCard";
 import { TirePressureLeaveDialog } from "@/components/TirePressureLeaveDialog";
 import { TourTireCapture } from "@/components/TourTireCapture";
-import { TourTiresAnalysis, type TourTiresManual, type TourTiresRun } from "@/components/TourTiresAnalysis";
+import { TourTiresAnalysis, type TourTiresManual, type TourTiresRun, type TourTiresRunControl } from "@/components/TourTiresAnalysis";
 import { buildManualTirePatch } from "@/lib/tour-tire-manual";
 import { useServerFn } from "@tanstack/react-start";
 import { analyzeTourTires } from "@/lib/tour-tire-analysis.functions";
@@ -510,11 +510,16 @@ function Guided(props: SharedProps) {
   }
 
   // Analyse groupée : persistance des résultats IA par roue, puis retour à l'écran de correction.
-  async function runTourTires(force: boolean, opts?: { fallback: true }): Promise<TourTiresRun> {
-    const r = await analyzeTires({ data: { inspectionId: props.tourId, siteId: isGroup ? null : activeSite || null, force, fallback: opts?.fallback === true } });
+  async function runTourTires(force: boolean, opts?: { fallback: true }, control?: TourTiresRunControl): Promise<TourTiresRun> {
+    // Analyse interrompue (délai ou saisie manuelle) : plus aucune écriture, la saisie de l'opérateur prime.
+    const stopped: TourTiresRun = { ok: false, error: "Analyse interrompue.", reason: "operator" };
+    const r = await analyzeTires({ data: { inspectionId: props.tourId, siteId: isGroup ? null : activeSite || null, force, fallback: opts?.fallback === true }, ...(control ? { signal: control.signal } : {}) });
+    if (control?.signal.aborted) return stopped;
     if (!r.ok || !r.results) return { ok: false, error: r.error || "Analyse IA impossible.", reason: r.reason ?? "other", fallbackLabel: r.fallbackLabel ?? null };
     const results = r.results as Record<TourTireKey, TireStepResult>;
+    control?.onReceived();
     for (const key of TOUR_TIRE_KEYS) {
+      if (control?.signal.aborted) return stopped;
       const point = (points.data ?? []).find((p) => p.point_key === key);
       if (!point) throw new Error("Point pneu manquant. Revenez au tour puis réessayez ; les photos sont conservées.");
       const legacy = legacyTireAnalysis(results[key]);
@@ -531,6 +536,7 @@ function Guided(props: SharedProps) {
         throw new Error("L’analyse n’a pas été entièrement enregistrée. Réessayez sans reprendre les photos.");
       }
     }
+    if (control?.signal.aborted) return stopped;
     void points.refetch();
     return { ok: true, results, proof: (r.proof ?? {}) as Partial<Record<TourTireKey, { mainPhotoUrl?: string | null }>> };
   }
@@ -653,8 +659,8 @@ function Guided(props: SharedProps) {
     return undefined;
   }
 
-  async function rerunTiresWithoutSaving(): Promise<TourTiresRun> {
-    const r = await analyzeTires({ data: { inspectionId: props.tourId, siteId: isGroup ? null : activeSite || null, force: true } });
+  async function rerunTiresWithoutSaving(control?: TourTiresRunControl): Promise<TourTiresRun> {
+    const r = await analyzeTires({ data: { inspectionId: props.tourId, siteId: isGroup ? null : activeSite || null, force: true }, ...(control ? { signal: control.signal } : {}) });
     if (!r.ok || !r.results) return { ok: false, error: r.error || "Analyse IA impossible." };
     return { ok: true, results: r.results as Record<TourTireKey, TireStepResult>, proof: (r.proof ?? {}) as Partial<Record<TourTireKey, { mainPhotoUrl?: string | null }>> };
   }

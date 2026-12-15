@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/components/AppShell", () => ({ AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
@@ -56,7 +56,7 @@ describe("Écran Analyse des 4 pneus", () => {
     expect(screen.queryByText(/Synthèse des quatre roues/)).toBeNull();
     fireEvent.click(screen.getByText("Réessayer"));
     await waitFor(() => expect(screen.getByText(/Synthèse des quatre roues/)).toBeTruthy());
-    expect(run).toHaveBeenLastCalledWith(true);
+    expect(run.mock.lastCall?.[0]).toBe(true);
   });
 
   it("incident serveur => reprise sans forcer un nouvel appel ni valider de données", async () => {
@@ -66,7 +66,7 @@ describe("Écran Analyse des 4 pneus", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("momentanément indisponible"));
     fireEvent.click(screen.getByText("Réessayer"));
     await waitFor(() => expect(screen.getAllByDisplayValue("5.5")).toHaveLength(12));
-    expect(run).toHaveBeenLastCalledWith(false);
+    expect(run.mock.lastCall?.[0]).toBe(false);
     expect(onValidate).not.toHaveBeenCalled();
   });
 });
@@ -148,7 +148,7 @@ describe("Échec de l’analyse => contrôle manuel (incident CT-722-BG)", () =>
     expect(screen.getByText("Contrôler les pneus manuellement et terminer")).toBeTruthy();
     fireEvent.click(screen.getByText(/Relancer avec le modèle de secours/));
     await waitFor(() => expect(screen.getByText(/Synthèse des quatre roues/)).toBeTruthy());
-    expect(run).toHaveBeenLastCalledWith(false, { fallback: true });
+    expect(run.mock.lastCall?.slice(0, 2)).toEqual([false, { fallback: true }]);
   });
 
   it("budget : ni Réessayer ni modèle de secours, le manuel reste proposé", async () => {
@@ -243,5 +243,115 @@ describe("Échec de l’analyse => contrôle manuel (incident CT-722-BG)", () =>
     const back = preloadManualTires([{ point_key: "pneu_avg", status: "watch", comment: "Usure extérieure", tire_analysis: mergeTourTireAnalysis({ pressure_checked: false }, measured.tire_analysis) }]);
     expect(back.pneu_avg).toMatchObject({ status: "watch", inner: "3.5", center: "", outer: "2.8", comment: "Usure extérieure" });
     expect(back.pneu_avd.status).toBeNull();
+  });
+});
+
+describe("Délai dur de 5 s et saisie manuelle immédiate", () => {
+  const storedPoints = TOUR_TIRE_KEYS.map((k) => ({ point_key: k, status: "ok", comment: null, tire_analysis: { pressure_checked: true } }));
+  const manualOf = (onValidate = vi.fn(async () => {})) => ({
+    load: vi.fn(async () => ({ photos: Object.fromEntries(TOUR_TIRE_KEYS.map((k) => [k, ["Bande", "Flanc", "Dimension"].map((l) => ({ label: l, url: `https://x/${k}/${l}` }))])), points: storedPoints })),
+    onValidate,
+  });
+  type Ctl = { signal: AbortSignal; onReceived: () => void };
+  const pending = () => {
+    let resolve!: (v: TourTiresRun) => void; let control: Ctl | undefined;
+    const run = vi.fn((_f: boolean, _o?: { fallback: true }, c?: Ctl) => { control = c; return new Promise<TourTiresRun>((r) => { resolve = r; }); });
+    return { run, resolve: (v: TourTiresRun) => resolve(v), control: () => control! };
+  };
+  const flush = async () => { await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); }); };
+  const timers = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("réponse complète avant 5 s : comportement existant, aucun formulaire manuel ensuite", async () => {
+    timers(); const p = pending(); const manual = manualOf();
+    render(<TourTiresAnalysis plate="P" tourId="d1" run={p.run} onValidate={vi.fn()} onBack={vi.fn()} manual={manual} />);
+    act(() => { vi.advanceTimersByTime(4_900); });
+    expect(screen.getByText("Analyse IA en cours")).toBeTruthy();
+    p.resolve(okRun()); await flush();
+    expect(screen.getByText(/Synthèse des quatre roues/)).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(20_000); });
+    expect(screen.getByText(/Synthèse des quatre roues/)).toBeTruthy();
+    expect(manual.load).not.toHaveBeenCalled();
+    expect(p.control().signal.aborted).toBe(false);
+  });
+
+  it("5 s sans réponse : formulaire manuel automatique, requête annulée, 12 photos, rien de prérempli, réponse tardive ignorée", async () => {
+    timers(); const p = pending(); const onValidate = vi.fn(async () => {}); const manual = manualOf(onValidate); const onAi = vi.fn();
+    render(<TourTiresAnalysis plate="P" tourId="d2" run={p.run} onValidate={onAi} onBack={vi.fn()} manual={manual} />);
+    act(() => { vi.advanceTimersByTime(4_999); });
+    expect(screen.queryByTestId("manual-pneu_avg")).toBeNull();
+    act(() => { vi.advanceTimersByTime(1); }); await flush();
+    expect(screen.queryByText("Analyse IA en cours")).toBeNull();
+    expect(screen.getByTestId("manual-pneu_avg")).toBeTruthy();
+    expect(p.control().signal.aborted).toBe(true);
+    expect(screen.getAllByRole("img")).toHaveLength(12);
+    expect(screen.getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true")).toHaveLength(0);
+    for (const short of ["AVG", "AVD", "ARG", "ARD"]) expect((screen.getByLabelText(`${short} profondeur Milieu`) as HTMLInputElement).value).toBe("");
+    fireEvent.change(screen.getByLabelText("AVG profondeur Milieu"), { target: { value: "4,2" } });
+    // Réponse tardive : ni écrasement, ni changement d'écran, ni relance.
+    p.resolve(okRun()); await flush(); act(() => { vi.advanceTimersByTime(60_000); }); await flush();
+    expect(screen.queryByText(/Synthèse des quatre roues/)).toBeNull();
+    expect((screen.getByLabelText("AVG profondeur Milieu") as HTMLInputElement).value).toBe("4,2");
+    expect(p.run).toHaveBeenCalledTimes(1);
+    // Poursuite du tour sans attendre.
+    for (const short of ["AVG", "AVD", "ARG", "ARD"]) fireEvent.click(screen.getByRole("radiogroup", { name: `Statut ${short}` }).querySelectorAll("button")[0]!);
+    for (const short of ["AVD", "ARG", "ARD"]) fireEvent.click(screen.getByLabelText(`${short} profondeur non mesurée`));
+    fireEvent.click(screen.getByText("Valider le contrôle manuel et terminer")); await flush();
+    expect(onValidate).toHaveBeenCalledTimes(1);
+    const [entries, reason] = onValidate.mock.calls[0] as unknown as [ManualTireEntries, string];
+    expect(reason).toBe("timeout");
+    expect(entries.pneu_avg).toMatchObject({ status: "ok", center: "4,2" });
+    expect(onAi).not.toHaveBeenCalled();
+  });
+
+  it("clic « Saisie manuelle » pendant l’analyse : bascule immédiate, annulation, réponse tardive en erreur ignorée", async () => {
+    timers(); const p = pending(); const onValidate = vi.fn(async () => {});
+    render(<TourTiresAnalysis plate="P" tourId="d3" run={p.run} onValidate={vi.fn()} onBack={vi.fn()} manual={manualOf(onValidate)} />);
+    fireEvent.click(screen.getByText("Saisie manuelle")); await flush();
+    expect(screen.getByTestId("manual-pneu_avg")).toBeTruthy();
+    expect(screen.getByText(/Vous avez choisi la saisie manuelle/)).toBeTruthy();
+    expect(p.control().signal.aborted).toBe(true);
+    p.resolve({ ok: false, error: "Trop tard", reason: "unavailable" }); await flush(); act(() => { vi.advanceTimersByTime(30_000); }); await flush();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("manual-pneu_avg")).toBeTruthy();
+    expect(p.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("résultat reçu à temps mais enregistrement bloqué : nouveau délai de 5 s puis manuel", async () => {
+    timers(); const p = pending();
+    render(<TourTiresAnalysis plate="P" tourId="d4" run={p.run} onValidate={vi.fn()} onBack={vi.fn()} manual={manualOf()} />);
+    act(() => { vi.advanceTimersByTime(4_000); p.control().onReceived(); vi.advanceTimersByTime(4_000); });
+    expect(screen.getByText("Analyse IA en cours")).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(1_000); }); await flush();
+    expect(screen.getByTestId("manual-pneu_avg")).toBeTruthy();
+  });
+
+  it("erreur avant 5 s : écran d’erreur habituel, le délai ne rebascule rien ensuite", async () => {
+    timers(); const run = vi.fn(async (): Promise<TourTiresRun> => ({ ok: false, error: "Budget atteint", reason: "budget", fallbackLabel: null }));
+    render(<TourTiresAnalysis plate="P" tourId="d5" run={run} onValidate={vi.fn()} onBack={vi.fn()} manual={manualOf()} />);
+    await flush();
+    expect(screen.getByText(/budget ou quota atteint/)).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(30_000); }); await flush();
+    expect(screen.getByText(/budget ou quota atteint/)).toBeTruthy();
+    expect(screen.queryByTestId("manual-pneu_avg")).toBeNull();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("mode édition : relance IA limitée à 5 s, valeurs enregistrées intactes, réponse tardive ignorée", async () => {
+    timers(); vi.spyOn(window, "confirm").mockReturnValue(true);
+    let resolve!: (v: TourTiresRun) => void; let ctl: Ctl | undefined;
+    const rerun = vi.fn((c?: Ctl) => { ctl = c; return new Promise<TourTiresRun>((r) => { resolve = r; }); });
+    const initial = Object.fromEntries(TOUR_TIRE_KEYS.map((k) => [k, { result: normalizeTireStep(wheel(6.5)), status: "ok", reason: "" }])) as never;
+    render(<TourTiresAnalysis plate="P" tourId="d6" run={vi.fn()} onValidate={vi.fn()} onBack={vi.fn()} edit={{ initial, proof: {}, rerun, onSave: vi.fn() }} />);
+    fireEvent.click(screen.getByText(/Relancer l’analyse IA/));
+    expect(screen.getByText("Saisie manuelle")).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(5_000); });
+    expect(ctl!.signal.aborted).toBe(true);
+    expect(screen.queryByText("Saisie manuelle")).toBeNull();
+    expect((screen.getByText("Valider les corrections") as HTMLButtonElement).disabled).toBe(false);
+    resolve(okRun()); await flush();
+    expect(screen.getAllByDisplayValue("6.5")).toHaveLength(12);
+    expect(screen.queryByDisplayValue("5.5")).toBeNull();
+    vi.restoreAllMocks();
   });
 });

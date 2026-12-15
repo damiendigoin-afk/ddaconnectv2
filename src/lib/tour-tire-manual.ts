@@ -9,7 +9,7 @@ import { TOUR_TIRE_KEYS, type TourTireKey } from "./tour-tire-analysis";
 import type { TireStatus } from "./tour-tire-correction";
 
 /** Pourquoi l'analyse automatique n'a pas abouti (affichage et choix proposés). */
-export type TourTireFailureReason = "unavailable" | "budget" | "missing_photos" | "invalid_response" | "other";
+export type TourTireFailureReason = "unavailable" | "budget" | "missing_photos" | "invalid_response" | "other" | "timeout" | "operator";
 
 export const TOUR_TIRE_FAILURE_TITLE: Record<TourTireFailureReason, string> = {
   unavailable: "Service d’analyse temporairement indisponible",
@@ -17,6 +17,8 @@ export const TOUR_TIRE_FAILURE_TITLE: Record<TourTireFailureReason, string> = {
   missing_photos: "Photos pneus incomplètes",
   invalid_response: "Analyse automatique inexploitable",
   other: "Analyse automatique impossible",
+  timeout: "Analyse automatique trop longue",
+  operator: "Analyse automatique interrompue",
 };
 
 /** Modèle de secours déjà validé dans le projet (État pneus, lecture Renault) ; jamais utilisé sans clic. */
