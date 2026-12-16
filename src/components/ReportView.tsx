@@ -419,15 +419,23 @@ function ItemEditor({
         client_comment: null,
         measure_value: normalizeMeasureValue(measure, measureUnit),
       };
-      const { error } =
-        table === "inspection_points"
-          ? await supabase
-              .from("inspection_points")
-              .update({ ...patch, updated_at: new Date().toISOString() })
-              .eq("id", id)
-          : await supabase.from("observations").update(patch).eq("id", id);
-      if (error) throw error;
-      toast.success("Correction enregistrée");
+      let kept: string | null = null;
+      if (table === "inspection_points") {
+        const { data, error } = await supabase
+          .from("inspection_points")
+          .update({ ...patch, updated_at: new Date().toISOString() })
+          .eq("id", id)
+          .select("status")
+          .maybeSingle();
+        if (error) throw error;
+        kept = (data as { status?: string | null } | null)?.status ?? null;
+      } else {
+        const { error } = await supabase.from("observations").update(patch).eq("id", id);
+        if (error) throw error;
+      }
+      // Batterie : le verdict du test peut imposer un statut plus grave que celui choisi.
+      if (kept && kept !== st) toast.info("Statut maintenu par le verdict du test batterie : corrigez le verdict dans le tour pour le changer.");
+      else toast.success("Correction enregistrée");
       onSaved?.();
     } catch (e) {
       console.error(e);

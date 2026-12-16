@@ -940,7 +940,13 @@ function Guided(props: SharedProps) {
           // Voyants et tous les autres contrôles photo : isolés comme le compteur.
           return (
             <LocalErrorBoundary key={p.id} label={p.point_label}>
-              <PointCard point={p} def={def} inspectionId={props.tourId} />
+              <PointCard
+                point={p}
+                def={def}
+                inspectionId={props.tourId}
+                // Batterie : le statut suit le verdict du test, la synthèse doit le relire aussitôt.
+                onChanged={p.point_key === "batterie" ? () => void points.refetch() : undefined}
+              />
             </LocalErrorBoundary>
           );
         })}

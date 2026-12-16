@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { ocrBatteryTest } from "@/lib/ocr.functions";
 import { blobToDataUrl, compressImage, uploadPhoto } from "@/lib/photo";
+import { syncBatteryStatus } from "@/lib/battery-status";
 
 export type BatteryTest = {
   verdict?: string | null;
@@ -40,23 +41,38 @@ export function BatteryTestCard({
   pointId: string;
   inspectionId: string;
   initial: BatteryTest | null;
-  onSaved?: (test: BatteryTest) => void;
+  /** `status` = statut du point tel qu'enregistré après synchronisation avec le verdict. */
+  onSaved?: (test: BatteryTest, status: string | null) => void;
 }) {
   const [test, setTest] = useState<BatteryTest>(initial ?? {});
   const [busy, setBusy] = useState(false);
 
   async function save(next: BatteryTest) {
     setTest(next);
-    const { error } = await supabase
+    // Le statut du point est aligné sur le verdict dans la même écriture (trigger SQL) ;
+    // on relit le statut enregistré, jamais l'état local de l'écran.
+    const { data, error } = await supabase
       .from("inspection_points")
       .update({
         battery_test: JSON.parse(JSON.stringify(next)),
         measure_value: next.cca_measured != null ? `${next.cca_measured} CCA` : null,
         updated_at: new Date().toISOString(),
       })
-      .eq("id", pointId);
-    if (error) toast.error("Test batterie non enregistré");
-    else onSaved?.(next);
+      .eq("id", pointId)
+      .select("status")
+      .maybeSingle();
+    if (error || !data) {
+      toast.error("Test batterie non enregistré");
+      return;
+    }
+    let status = (data as { status?: string | null }).status ?? null;
+    const expected = syncBatteryStatus({ status, verdict: next.verdict });
+    if (expected !== status) {
+      // Filet de sécurité si la synchronisation en base n'a pas eu lieu : promotion seulement.
+      const { error: fixError } = await supabase.from("inspection_points").update({ status: expected }).eq("id", pointId);
+      if (!fixError) status = expected;
+    }
+    onSaved?.(next, status);
   }
 
   async function onFile(file: File) {

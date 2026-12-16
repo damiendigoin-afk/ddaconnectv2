@@ -533,6 +533,13 @@
       "when": 1797234841024,
       "tag": "0075_gmail_seen_messages",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1797439793544,
+      "tag": "0076_battery_verdict_status_sync",
+      "breakpoints": true
     }
   ]
 }

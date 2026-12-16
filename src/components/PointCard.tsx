@@ -8,6 +8,7 @@ import { BurstCamera, type BurstShot } from "@/components/BurstCamera";
 import { PhotoManager } from "@/components/PhotoManager";
 import { StatusPicker, type PointStatus } from "@/components/StatusPicker";
 import { BatteryTestCard, type BatteryTest } from "@/components/BatteryTestCard";
+import { batteryStatusNotice, syncBatteryStatus } from "@/lib/battery-status";
 import { uploadCapture } from "@/lib/photo-capture";
 import type { PointDef } from "@/lib/zones";
 
@@ -37,6 +38,8 @@ export function PointCard({
   const [status, setStatus] = useState<PointStatus>(point.status as PointStatus);
   const [measure, setMeasure] = useState(normalizeMeasureValue(point.measure_value, point.measure_unit) ?? "");
   const [comment, setComment] = useState(point.comment ?? "");
+  const initialBattery = (point as unknown as { battery_test?: BatteryTest | null }).battery_test ?? null;
+  const [batteryVerdict, setBatteryVerdict] = useState<string | null>(initialBattery?.verdict ?? null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [photoKey, setPhotoKey] = useState(0);
@@ -98,7 +101,10 @@ export function PointCard({
       </div>
       <StatusPicker
         value={status}
-        onChange={(v) => {
+        onChange={(picked) => {
+          // Batterie : un « OK » ne peut pas masquer un verdict de test défavorable.
+          const v = isBattery ? (syncBatteryStatus({ status: picked, verdict: batteryVerdict }) as PointStatus) : picked;
+          if (v !== picked) toast.info(batteryStatusNotice(batteryVerdict));
           setStatus(v);
           onChanged?.(v);
           void persist({ status: v });
@@ -108,7 +114,14 @@ export function PointCard({
         <BatteryTestCard
           pointId={point.id}
           inspectionId={inspectionId}
-          initial={(point as unknown as { battery_test?: BatteryTest | null }).battery_test ?? null}
+          initial={initialBattery}
+          onSaved={(saved, savedStatus) => {
+            setBatteryVerdict(saved.verdict ?? null);
+            if (savedStatus === "ok" || savedStatus === "watch" || savedStatus === "defect" || savedStatus === "unset") {
+              setStatus(savedStatus);
+              onChanged?.(savedStatus);
+            }
+          }}
         />
       ) : null}
       {def?.quickDefects && (status === "watch" || status === "defect") ? (
